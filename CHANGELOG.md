@@ -5,6 +5,16 @@ All notable changes to TwelveTake REAPER MCP are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+- **`track_fx_copy_to_track`** copies an FX, with all its parameters and internal state, from one
+  track to another (or duplicates it on the same track), like Ctrl+dragging it in REAPER.
+  `position` places it in the destination chain (default: the end), and `move=True` removes it
+  from the source. It checks that the FX and both tracks exist before copying, and returns the
+  FX's new index as `dest_fx_index`. Server only: it uses the bridge's existing
+  `TrackFX_CopyToTrack` handler, so no bridge update is needed.
+
 ## [1.11.0] - 2026-11-09
 
 **This release needs the 1.11.0 bridge. After you update, run

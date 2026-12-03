@@ -925,6 +925,50 @@ async def track_fx_move(track_index: int, fx_index: int, new_position: int) -> d
     )
 
 
+@mcp.tool(annotations=ToolAnnotations(destructiveHint=False, idempotentHint=False))
+async def track_fx_copy_to_track(
+    src_track_index: int,
+    fx_index: int,
+    dest_track_index: int,
+    position: int = -1,
+    move: bool = False,
+) -> dict:
+    """
+    Copy an FX with all its settings to another track. position -1 appends; move=True
+    removes it from the source.
+    """
+    for name, value in (("src_track_index", src_track_index),
+                        ("dest_track_index", dest_track_index)):
+        if value < -1:
+            return {"ok": False, "error": f"{name} must be >= -1 (got {value})"}
+    err = _validate_indices(fx_index=fx_index)
+    if err:
+        return err
+    if move and src_track_index == dest_track_index:
+        return {"ok": False, "error": "move=True needs a different destination track; "
+                                      "use track_fx_move to reorder within a track"}
+
+    src_count = await reaper_call("TrackFX_GetCount", src_track_index)
+    if not src_count.get("ok"):
+        return src_count
+    if fx_index >= src_count.get("ret", 0):
+        return {"ok": False, "error": f"fx_index {fx_index} is out of range: source track "
+                                      f"{src_track_index} has {src_count.get('ret', 0)} FX"}
+
+    dest_count = await reaper_call("TrackFX_GetCount", dest_track_index)
+    if not dest_count.get("ok"):
+        return dest_count
+    n = dest_count.get("ret", 0)
+    dest_fx = n if position < 0 or position > n else position
+
+    result = await reaper_call(
+        "TrackFX_CopyToTrack", src_track_index, fx_index, dest_track_index, dest_fx, move
+    )
+    if result.get("ok"):
+        result["dest_fx_index"] = dest_fx
+    return result
+
+
 @mcp.tool(annotations=ToolAnnotations(destructiveHint=True))
 async def track_fx_delete(track_index: int, fx_index: int) -> dict:
     """

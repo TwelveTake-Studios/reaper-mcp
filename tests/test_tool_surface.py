@@ -26,7 +26,10 @@ import reaper_mcp_server as srv
 #
 # The headroom is deliberately modest. It absorbs ordinary docstring edits and a handful
 # of new tools; it does not absorb another 28,000-byte release going unnoticed.
-CEILING_BYTES = 94_900
+# Raised from 94,900 for track_fx_copy_to_track: 189 tools, 95,106 bytes. Its description is
+# one sentence (well under DESCRIPTION_CEILING_BYTES); the growth is its five-parameter
+# schema, which no docstring trim can remove.
+CEILING_BYTES = 95_400
 
 # Descriptions are ours; schema bytes belong to Pydantic and move when it does. Measured
 # 52,319. This is the ceiling that actually guards against docstring bloat.
