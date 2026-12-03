@@ -1083,25 +1083,52 @@ async def import_fx_from_project(
     dest_track_index: int,
     position: int = -1,
 ) -> dict:
-    """Copy an FX with its settings from a saved .RPP project into the open one. position -1 appends."""
+    """Copy an FX with its settings from a saved .RPP into the open project. fx_index -1: whole
+    chain. position -1 appends."""
     if dest_track_index < -1:
         return {"ok": False, "error": f"dest_track_index must be >= -1 (got {dest_track_index})"}
     tracks, err = _read_rpp_fx(rpp_path)
     if err:
         return err
     src = next((t for t in tracks if t["index"] == src_track_index), None)
-    if src is None or not 0 <= fx_index < len(src["fx"]):
-        have = len(src["fx"]) if src else 0
+    have = len(src["fx"]) if src else 0
+    if fx_index == -1 and have:
+        chosen = src["fx"]
+    elif 0 <= fx_index < have:
+        chosen = [src["fx"][fx_index]]
+    else:
         return {"ok": False, "error": f"No FX {fx_index} on track {src_track_index} of that "
                                       f"project (it has {have}); see get_project_file_fx"}
-    fx = src["fx"][fx_index]
-    result = await reaper_call("InsertFXFromChunk", dest_track_index, position, fx["block"],
-                               timeout=max(FILE_TIMEOUT, 60.0))
+    timeout = max(FILE_TIMEOUT, 60.0 * len(chosen))
+    if len(chosen) == 1:
+        result = await reaper_call("InsertFXFromChunk", dest_track_index, position,
+                                   chosen[0]["block"], timeout=timeout)
+        results = [result]
+    else:
+        start = position
+        if start < 0:
+            count = await reaper_call("TrackFX_GetCount", dest_track_index)
+            if not count.get("ok"):
+                return count
+            start = count.get("ret", 0)
+        result = await reaper_batch(*[
+            ("InsertFXFromChunk", dest_track_index, start + i, fx["block"])
+            for i, fx in enumerate(chosen)
+        ], timeout=timeout)
+        results = result.get("results", [])
     if "Unknown function" in str(result.get("error", "")):
         return {"ok": False, "error": stale_bridge_hint(None)}
-    if result.get("ok"):
-        result["fx_name"] = fx["name"]
-    return result
+    if len(chosen) == 1:
+        if result.get("ok"):
+            result["fx_name"] = chosen[0]["name"]
+        return result
+    imported = [{"fx_name": fx["name"], "dest_fx_index": r.get("dest_fx_index")}
+                for fx, r in zip(chosen, results) if r.get("ok")]
+    out = {"ok": bool(result.get("ok")), "imported": imported}
+    if not result.get("ok"):
+        out["error"] = (f"Stopped at {chosen[len(imported)]['name']}: {result.get('error')}. "
+                        f"{len(imported)} FX before it were imported.")
+    return out
 
 
 @mcp.tool(annotations=ToolAnnotations(destructiveHint=True))

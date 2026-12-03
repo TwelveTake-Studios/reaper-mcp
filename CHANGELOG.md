@@ -17,6 +17,7 @@ With an older bridge, the tool answers with how to update it.
   into a track of the open project, as one undo step. REAPER loads the FX from its saved block
   on a temporary track and moves it into place, so any plugin type works. The FX's automation
   envelopes and FXID are not carried over.
+  `fx_index=-1` copies the track's whole chain, in order, still as one undo step.
 
 ## [1.12.0] - 2026-12-04
 

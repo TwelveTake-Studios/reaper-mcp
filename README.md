@@ -376,7 +376,7 @@ ever reached REAPER. `REAPER_COMM_MODE` no longer does anything.
 | `track_fx_move(index, fx_index, new_position)` | Reorder FX in the chain |
 | `track_fx_copy_to_track(src_index, fx_index, dest_index, position?, move?)` | Copy or move FX with its settings to another track |
 | `get_project_file_fx(rpp_path)` | List each track's FX in another saved project |
-| `import_fx_from_project(rpp_path, src_index, fx_index, dest_index, position?)` | Copy FX with its settings from another project |
+| `import_fx_from_project(rpp_path, src_index, fx_index, dest_index, position?)` | Copy FX (or the whole chain) with its settings from another project |
 | `track_fx_delete(index, fx_index)` | Remove FX |
 | `track_fx_get_name(index, fx_index)` | Get FX name |
 | `track_fx_get_enabled(index, fx_index)` | Check if enabled |

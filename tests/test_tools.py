@@ -387,11 +387,55 @@ def test_import_fx_from_project_sends_the_block(reaper, tmp_path):
     assert reaper.last_timeout >= 60
 
 
-@pytest.mark.parametrize("src, fx, dest", [(0, 2, 1), (5, 0, 1), (1, 0, 1), (0, 0, -2)])
+@pytest.mark.parametrize("src, fx, dest", [(0, 2, 1), (5, 0, 1), (1, 0, 1), (0, 0, -2), (0, -2, 1)])
 def test_import_fx_from_project_rejects_bad_indexes(reaper, tmp_path, src, fx, dest):
     f = tmp_path / "song.RPP"
     f.write_text(RPP, encoding="utf-8")
     assert not run(srv.import_fx_from_project(str(f), src, fx, dest))["ok"]
+    assert reaper.calls == []
+
+
+def test_import_fx_from_project_whole_chain_is_one_batch(reaper, batch_through, monkeypatch, tmp_path):
+    f = tmp_path / "song.RPP"
+    f.write_text(RPP, encoding="utf-8")
+    monkeypatch.setattr(srv, "reaper_batch", batch_through(reaper))
+    reaper.response = {"ok": True, "ret": 2}
+    out = run(srv.import_fx_from_project(str(f), 0, -1, 3))
+    blocks = [fx["block"] for fx in srv.parse_rpp_fx(RPP)[1]["fx"]]
+    assert reaper.calls == [("TrackFX_GetCount", [3]),
+                            ("InsertFXFromChunk", [3, 2, blocks[0]]),
+                            ("InsertFXFromChunk", [3, 3, blocks[1]])]
+    assert out["ok"] and [i["fx_name"] for i in out["imported"]] == [
+        "VST: Loki Bass (Solemn Tones)", "LV2: GxAmplifier-X (Guitarix team)"]
+
+
+def test_import_fx_from_project_whole_chain_at_a_position(reaper, batch_through, monkeypatch, tmp_path):
+    f = tmp_path / "song.RPP"
+    f.write_text(RPP, encoding="utf-8")
+    monkeypatch.setattr(srv, "reaper_batch", batch_through(reaper))
+    run(srv.import_fx_from_project(str(f), 0, -1, 3, position=1))
+    assert [c[1][1] for c in reaper.calls] == [1, 2]
+
+
+def test_import_fx_from_project_whole_chain_reports_where_it_stopped(monkeypatch, tmp_path):
+    f = tmp_path / "song.RPP"
+    f.write_text(RPP, encoding="utf-8")
+
+    async def batch(*calls, timeout=None):
+        return {"ok": False, "failed_at": 1, "error": "REAPER could not load the FX from its chunk",
+                "results": [{"ok": True, "dest_fx_index": 0}, {"ok": False}]}
+
+    monkeypatch.setattr(srv, "reaper_batch", batch)
+    out = run(srv.import_fx_from_project(str(f), 0, -1, 1, position=0))
+    assert not out["ok"] and out["imported"] == [
+        {"fx_name": "VST: Loki Bass (Solemn Tones)", "dest_fx_index": 0}]
+    assert "GxAmplifier" in out["error"]
+
+
+def test_import_fx_from_project_whole_chain_of_an_empty_track(reaper, tmp_path):
+    f = tmp_path / "song.RPP"
+    f.write_text(RPP, encoding="utf-8")
+    assert not run(srv.import_fx_from_project(str(f), 1, -1, 0))["ok"]
     assert reaper.calls == []
 
 
