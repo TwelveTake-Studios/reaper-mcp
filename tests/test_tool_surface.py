@@ -26,11 +26,16 @@ import reaper_mcp_server as srv
 #
 # The headroom is deliberately modest. It absorbs ordinary docstring edits and a handful
 # of new tools; it does not absorb another 28,000-byte release going unnoticed.
-CEILING_BYTES = 95_400
+# Raised from 95,400 for get_project_file_fx and import_fx_from_project: 191 tools,
+# 95,918 bytes. Their descriptions are one line each; the growth is their schemas,
+# which no docstring trim can remove.
+CEILING_BYTES = 96_200
 
 # Descriptions are ours; schema bytes belong to Pydantic and move when it does. Measured
 # 52,319. This is the ceiling that actually guards against docstring bloat.
-DESCRIPTION_CEILING_BYTES = 37_500
+# Raised from 37,500 for get_project_file_fx and import_fx_from_project, whose
+# one-line descriptions add 172 bytes: 191 tools, 37,580 bytes.
+DESCRIPTION_CEILING_BYTES = 37_800
 
 
 def tools_list_payload():

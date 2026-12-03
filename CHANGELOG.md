@@ -5,6 +5,19 @@ All notable changes to TwelveTake REAPER MCP are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+**Needs a bridge update** for `import_fx_from_project` (new bridge function `InsertFXFromChunk`).
+With an older bridge, the tool answers with how to update it.
+
+### Added
+- **`get_project_file_fx`** lists the FX on each track (and the master) of a saved `.RPP`
+  project without opening it.
+- **`import_fx_from_project`** copies one of those FX, with all its parameters and plugin state,
+  into a track of the open project, as one undo step. REAPER loads the FX from its saved block
+  on a temporary track and moves it into place, so any plugin type works. The FX's automation
+  envelopes and FXID are not carried over.
+
 ## [1.12.0] - 2026-12-04
 
 **This release needs the 1.12.0 bridge. After you update, run

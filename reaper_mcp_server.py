@@ -969,6 +969,141 @@ async def track_fx_copy_to_track(
     return result
 
 
+def _rpp_tokens(line: str) -> list:
+    """Split one .RPP line into tokens; REAPER quotes with ", ' or `."""
+    tokens, i, n = [], 0, len(line)
+    while i < n:
+        if line[i].isspace():
+            i += 1
+        elif line[i] in "\"'`":
+            end = line.find(line[i], i + 1)
+            end = n if end < 0 else end
+            tokens.append(line[i + 1:end])
+            i = end + 1
+        else:
+            end = i
+            while end < n and not line[end].isspace():
+                end += 1
+            tokens.append(line[i:end])
+            i = end
+    return tokens
+
+
+def parse_rpp_fx(text: str) -> list:
+    """Read each track's FX chain out of a saved .RPP project.
+
+    Returns [{"index", "name", "fx": [{"name", "block"}]}], with index -1 for the master.
+    "block" is the FX's own lines (BYPASS through WAK), ready for InsertFXFromChunk. Its
+    FXID is dropped so REAPER assigns a new one, and its automation envelopes (PARMENV)
+    are dropped because their points belong to the other project's timeline.
+    """
+    tracks, stack, chain_owner, chain_depth = [], [], None, 0
+    master = {"index": -1, "name": "MASTER", "fx": []}
+    entry, skip_depth = None, None
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line:
+            continue
+        opens = line.startswith("<")
+        closes = line == ">"
+        depth = len(stack)
+        if chain_owner is not None and depth >= chain_depth:
+            if skip_depth is not None:
+                if opens:
+                    stack.append("")
+                elif closes:
+                    stack.pop()
+                    if len(stack) == skip_depth:
+                        skip_depth = None
+                continue
+            if depth == chain_depth and not closes:
+                head = _rpp_tokens(line)[0] if line else ""
+                if head == "BYPASS":
+                    entry = {"name": "", "lines": []}
+                if entry is not None:
+                    if head == "<PARMENV":
+                        skip_depth = depth
+                        stack.append("PARMENV")
+                        continue
+                    if head != "FXID":
+                        entry["lines"].append(line)
+                    if opens and not entry["name"]:
+                        toks = _rpp_tokens(line)
+                        entry["name"] = toks[1] if len(toks) > 1 else toks[0][1:]
+                    if head == "WAK":
+                        chain_owner["fx"].append(
+                            {"name": entry["name"], "block": "\n".join(entry["lines"]) + "\n"})
+                        entry = None
+            elif entry is not None:
+                entry["lines"].append(line)
+        if opens:
+            tag = line[1:].split(None, 1)[0] if len(line) > 1 else ""
+            stack.append(tag)
+            if tag == "TRACK" and len(stack) == 2:
+                tracks.append({"index": len(tracks), "name": "", "fx": []})
+            elif tag == "FXCHAIN" and stack[-2:-1] == ["TRACK"] and len(stack) == 3:
+                chain_owner, chain_depth = tracks[-1], len(stack)
+            elif tag == "MASTERFXLIST" and len(stack) == 2:
+                chain_owner, chain_depth = master, len(stack)
+        elif closes:
+            if chain_owner is not None and len(stack) == chain_depth:
+                chain_owner, entry = None, None
+            if stack:
+                stack.pop()
+        elif len(stack) == 2 and stack[-1] == "TRACK" and line.startswith("NAME"):
+            toks = _rpp_tokens(line)
+            tracks[-1]["name"] = toks[1] if len(toks) > 1 else ""
+    return ([master] if master["fx"] else []) + tracks
+
+
+def _read_rpp_fx(rpp_path: str):
+    path = Path(rpp_path).expanduser()
+    if path.suffix.lower() != ".rpp" or not path.is_file():
+        return None, {"ok": False, "error": f"Not a .RPP project file: {path}"}
+    return parse_rpp_fx(path.read_text(encoding="utf-8", errors="replace")), None
+
+
+@mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))
+async def get_project_file_fx(rpp_path: str) -> dict:
+    """List each track's FX in a saved .RPP project, for import_fx_from_project."""
+    tracks, err = _read_rpp_fx(rpp_path)
+    if err:
+        return err
+    return {"ok": True, "tracks": [
+        {"index": t["index"], "name": t["name"], "fx": [f["name"] for f in t["fx"]]}
+        for t in tracks if t["fx"]
+    ]}
+
+
+@mcp.tool(annotations=ToolAnnotations(destructiveHint=False, idempotentHint=False))
+async def import_fx_from_project(
+    rpp_path: str,
+    src_track_index: int,
+    fx_index: int,
+    dest_track_index: int,
+    position: int = -1,
+) -> dict:
+    """Copy an FX with its settings from a saved .RPP project into the open one. position -1 appends."""
+    if dest_track_index < -1:
+        return {"ok": False, "error": f"dest_track_index must be >= -1 (got {dest_track_index})"}
+    tracks, err = _read_rpp_fx(rpp_path)
+    if err:
+        return err
+    src = next((t for t in tracks if t["index"] == src_track_index), None)
+    if src is None or not 0 <= fx_index < len(src["fx"]):
+        have = len(src["fx"]) if src else 0
+        return {"ok": False, "error": f"No FX {fx_index} on track {src_track_index} of that "
+                                      f"project (it has {have}); see get_project_file_fx"}
+    fx = src["fx"][fx_index]
+    result = await reaper_call("InsertFXFromChunk", dest_track_index, position, fx["block"],
+                               timeout=max(FILE_TIMEOUT, 60.0))
+    if "Unknown function" in str(result.get("error", "")):
+        return {"ok": False, "error": stale_bridge_hint(None)}
+    if result.get("ok"):
+        result["fx_name"] = fx["name"]
+    return result
+
+
 @mcp.tool(annotations=ToolAnnotations(destructiveHint=True))
 async def track_fx_delete(track_index: int, fx_index: int) -> dict:
     """
