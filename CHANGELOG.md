@@ -9,6 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 **Needs a bridge update** for the fix below; the server is unchanged.
 
+### Added
+- **`track_fx_copy_to_track`** copies an FX, with all its parameters and internal state, from one
+  track to another (or duplicates it on the same track), like Ctrl+dragging it in REAPER.
+  `position` places it in the destination chain (default: the end), and `move=True` removes it
+  from the source. It checks that the FX and both tracks exist before copying, and returns the
+  FX's new index as `dest_fx_index`. Server only: it uses the bridge's existing
+  `TrackFX_CopyToTrack` handler, so no bridge update is needed.
+
 ### Fixed
 - **`get_track_fx_chunk` could not see LV2, CLAP, AU or other non-VST plugins.** It found FX by
   searching for `<VST`, `<VST3` and `<JS`, so any other plugin type returned "FX not found" and

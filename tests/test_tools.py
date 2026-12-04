@@ -235,6 +235,68 @@ def test_track_fx_move(reaper):
     assert reaper.last == ("TrackFX_CopyToTrack", [0, 2, 0, 0, True])
 
 
+def _fx_counts(monkeypatch, counts):
+    """Fake reaper_call: TrackFX_GetCount answers from `counts`, everything else ok."""
+    calls = []
+
+    async def fake(func, *args, timeout=None):
+        calls.append((func, list(args)))
+        if func == "TrackFX_GetCount":
+            if args[0] not in counts:
+                return {"ok": False, "error": "Track not found"}
+            return {"ok": True, "ret": counts[args[0]]}
+        return {"ok": True, "ret": 0}
+
+    monkeypatch.setattr(srv, "reaper_call", fake)
+    return calls
+
+
+def test_track_fx_copy_to_track_appends_by_default(monkeypatch):
+    calls = _fx_counts(monkeypatch, {0: 3, 4: 2})
+    result = run(srv.track_fx_copy_to_track(0, 1, 4))
+    assert calls[-1] == ("TrackFX_CopyToTrack", [0, 1, 4, 2, False])
+    assert result["ok"] and result["dest_fx_index"] == 2
+
+
+def test_track_fx_copy_to_track_position_and_move(monkeypatch):
+    calls = _fx_counts(monkeypatch, {0: 3, 4: 2})
+    result = run(srv.track_fx_copy_to_track(0, 2, 4, position=0, move=True))
+    assert calls[-1] == ("TrackFX_CopyToTrack", [0, 2, 4, 0, True])
+    assert result["dest_fx_index"] == 0
+
+
+def test_track_fx_copy_to_track_position_past_end_appends(monkeypatch):
+    calls = _fx_counts(monkeypatch, {0: 1, -1: 2})
+    result = run(srv.track_fx_copy_to_track(0, 0, -1, position=9))
+    assert calls[-1] == ("TrackFX_CopyToTrack", [0, 0, -1, 2, False])
+    assert result["dest_fx_index"] == 2
+
+
+def test_track_fx_copy_to_track_rejects_missing_fx(monkeypatch):
+    calls = _fx_counts(monkeypatch, {0: 1, 4: 0})
+    result = run(srv.track_fx_copy_to_track(0, 1, 4))
+    assert not result["ok"] and "out of range" in result["error"]
+    assert all(func != "TrackFX_CopyToTrack" for func, _ in calls)
+
+
+def test_track_fx_copy_to_track_reports_missing_track(monkeypatch):
+    calls = _fx_counts(monkeypatch, {0: 1})
+    result = run(srv.track_fx_copy_to_track(0, 0, 7))
+    assert result == {"ok": False, "error": "Track not found"}
+    assert all(func != "TrackFX_CopyToTrack" for func, _ in calls)
+
+
+@pytest.mark.parametrize("kwargs", [
+    {"src_track_index": -2, "fx_index": 0, "dest_track_index": 1},
+    {"src_track_index": 0, "fx_index": -1, "dest_track_index": 1},
+    {"src_track_index": 0, "fx_index": 0, "dest_track_index": 0, "move": True},
+])
+def test_track_fx_copy_to_track_rejects_bad_args(monkeypatch, kwargs):
+    calls = _fx_counts(monkeypatch, {0: 1, 1: 0})
+    assert not run(srv.track_fx_copy_to_track(**kwargs))["ok"]
+    assert calls == []
+
+
 def test_peak_hold_and_clear(reaper):
     run(srv.get_track_peak_hold(3, 1))
     assert reaper.last == ("Track_GetPeakHoldDB", [3, 1])
