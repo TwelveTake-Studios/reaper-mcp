@@ -1325,11 +1325,6 @@ local function GetProjectSummary()
     }
 end
 
--- Return the state block of FX `fx_index` in a track chunk's FX chain, or nil and an error.
--- Works line by line, the way REAPER writes chunks: each chain entry starts with a BYPASS
--- line, and the first <...> block after it is the plugin, whatever its type (VST, VST3,
--- JS, LV2, CLAP, AU, DX, video). Later blocks in the same entry (PARMENV, COMMENT) are not
--- the plugin, and blocks outside the track's own <FXCHAIN> (input FX, take FX) never count.
 local function track_fx_block(chunk, fx_index)
     local depth, chain_depth, current = 0, nil, -1
     local want_block, capture, capture_depth = false, nil, nil
@@ -1356,7 +1351,7 @@ local function track_fx_block(chunk, fx_index)
                 elseif opens and want_block then
                     want_block = false
                     if current == fx_index then
-                        capture, capture_depth = {line}, depth
+                        capture, capture_depth = {trimmed}, depth
                     end
                 elseif closes then
                     chain_depth = nil
@@ -3696,7 +3691,6 @@ local function dispatch_call(fname, args)
                         end
 
                     elseif fname == "GetFXChunk" then
-                        -- Get one FX's state block from the track's FX chain, any plugin type
                         if #args >= 2 then
                             local track
                             if args[1] == -1 then

@@ -1,9 +1,3 @@
-"""GetFXChunk, run as real Lua under lupa against a recorded track chunk.
-
-It used to find FX by searching for <VST, <VST3 and <JS only, so any other plugin type
-(LV2, CLAP, AU, ...) was invisible and shifted the indexes of the FX after it.
-"""
-
 import json
 import os
 from pathlib import Path
@@ -137,7 +131,8 @@ def send(tmp_path):
 def test_every_plugin_type_is_found_at_its_index(send, fx_index, header, last_line):
     out = send("GetFXChunk", 0, fx_index)
     assert out["ok"] is True, out
-    lines = [line.strip() for line in out["chunk"].splitlines()]
+    assert out["chunk"].startswith(header)
+    lines =[line.strip() for line in out["chunk"].splitlines()]
     assert lines[0].startswith(header)
     assert lines[-2:] == [last_line, ">"]
     assert out["fx_index"] == fx_index

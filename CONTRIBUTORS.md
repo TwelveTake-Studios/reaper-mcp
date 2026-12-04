@@ -65,6 +65,16 @@ The largest external contribution to this project, across three releases.
   to the tool describing values as 0.0-1.0 while the bridge passed them to REAPER unconverted,
   and supplied a reproduction and a prompt that works around it. Shipped in **v1.9.0**.
 
+### Artem Kolos, [@tipharez-allmighty](https://github.com/tipharez-allmighty)
+
+- **[PR #27](https://github.com/TwelveTake-Studios/reaper-mcp/pull/27)** - found that
+  `get_track_fx_chunk` could not see CLAP, LV2, AU or other non-VST plugins, so every FX after
+  one came back at the wrong index, and rewrote the bridge's chain reader to follow REAPER's own
+  layout, with lupa tests and a live check on Linux. Merged 2026-12-04; ships in the next release.
+- **[PR #26](https://github.com/TwelveTake-Studios/reaper-mcp/pull/26)** - added
+  `track_fx_copy_to_track`, which copies or moves an FX with its settings to another track and
+  checks the FX and both tracks exist before it does. Merged 2026-12-04; ships in the next release.
+
 ---
 
 ## Work in forks that this project has benefited from

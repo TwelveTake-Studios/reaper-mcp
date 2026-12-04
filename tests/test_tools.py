@@ -236,7 +236,6 @@ def test_track_fx_move(reaper):
 
 
 def _fx_counts(monkeypatch, counts):
-    """Fake reaper_call: TrackFX_GetCount answers from `counts`, everything else ok."""
     calls = []
 
     async def fake(func, *args, timeout=None):

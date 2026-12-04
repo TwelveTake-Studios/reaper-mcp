@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-**Needs a bridge update** for the fix below; the server is unchanged.
+**Needs a bridge update** for the `get_track_fx_chunk` fix below.
 
 ### Added
 - **`track_fx_copy_to_track`** copies an FX, with all its parameters and internal state, from one
@@ -16,6 +16,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   from the source. It checks that the FX and both tracks exist before copying, and returns the
   FX's new index as `dest_fx_index`. Server only: it uses the bridge's existing
   `TrackFX_CopyToTrack` handler, so no bridge update is needed.
+  *(Contributed by Artem Kolos, [@tipharez-allmighty](https://github.com/tipharez-allmighty), in
+  [PR #26](https://github.com/TwelveTake-Studios/reaper-mcp/pull/26).)*
 
 ### Fixed
 - **`get_track_fx_chunk` could not see LV2, CLAP, AU or other non-VST plugins.** It found FX by
@@ -24,6 +26,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   it: each entry starts with `BYPASS`, and its first block is the plugin, whatever the type.
   Input FX and take FX no longer count toward the index, and a plugin name containing `<` or
   `>` no longer cuts the chunk short.
+  *(Contributed by Artem Kolos, [@tipharez-allmighty](https://github.com/tipharez-allmighty), in
+  [PR #27](https://github.com/TwelveTake-Studios/reaper-mcp/pull/27).)*
 
 ## [1.11.0] - 2026-11-09
 
