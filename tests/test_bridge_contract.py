@@ -346,8 +346,8 @@ def test_startup_banner_names_the_bridge_version():
 
 
 @pytest.mark.parametrize("platform", ["win32", "darwin", "linux", "cygwin", "msys"])
-def test_every_platform_requires_the_bridge_with_the_1_11_0_functions(platform):
-    assert srv.min_bridge_version(platform) == "1.11.0"
+def test_every_platform_requires_the_1_12_0_bridge_with_the_fx_chunk_fix(platform):
+    assert srv.min_bridge_version(platform) == "1.12.0"
 
 
 def test_the_stale_bridge_hint_names_this_server_version():
@@ -383,3 +383,34 @@ def test_the_refusal_picks_the_hint_from_the_running_bridge_path(monkeypatch):
     verdict = run(srv.ensure_bridge_current())
     assert verdict["ok"] is False
     assert verdict["hint"] == srv._STALE_REAPACK_HINT
+
+
+# --- the dispatch chain ------------------------------------------------------
+
+BRIDGE_SOURCE = (Path(__file__).resolve().parent.parent / "reaper_mcp_bridge.lua").read_text(encoding="utf-8")
+
+
+def _dispatch_branches():
+    import re
+    chain = BRIDGE_SOURCE[BRIDGE_SOURCE.index("local function dispatch_call("):]
+    return re.findall(r'^\s*elseif fname == "([A-Za-z_0-9]+)" then', chain, re.M)
+
+
+def _dsl_names():
+    import re
+    table = BRIDGE_SOURCE[BRIDGE_SOURCE.index("DSL_FUNCTIONS = {"):]
+    table = table[:table.index("\n}")]
+    names = set(re.findall(r"^\s*([A-Za-z_][A-Za-z0-9_]*)\s*=", table, re.M))
+    return names | set(re.findall(r"DSL_FUNCTIONS\.([A-Za-z_0-9]+)\s*=", BRIDGE_SOURCE))
+
+
+def test_every_dispatch_branch_handles_a_name_no_earlier_branch_took():
+    branches = _dispatch_branches()
+    assert len(branches) > 200
+    assert sorted({n for n in branches if branches.count(n) > 1}) == []
+
+
+def test_no_dispatch_branch_is_shadowed_by_a_dsl_function():
+    dsl = _dsl_names()
+    assert {"GetBridgeVersion", "FindSilence", "MoveTracks"} <= dsl
+    assert sorted(dsl & set(_dispatch_branches())) == []

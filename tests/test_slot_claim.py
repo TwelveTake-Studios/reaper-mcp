@@ -30,7 +30,7 @@ def run(coro):
 def mailbox(tmp_path, monkeypatch):
     """An isolated mailbox that nothing is draining.
 
-    BRIDGE_DIR_PROBLEM is neutralised because it is computed at import from the
+    BRIDGE_DIR_PROBLEM is neutralized because it is computed at import from the
     real REAPER resource path: on a CI runner with no REAPER installed it is
     set, and reaper_call_file would refuse before reaching the claim logic these
     tests are about.

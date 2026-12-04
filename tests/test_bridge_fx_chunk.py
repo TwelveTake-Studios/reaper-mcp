@@ -51,6 +51,16 @@ CHUNK = """<TRACK
       0 - - -
     >
     WAK 0 0
+    BYPASS 0 0 0
+    <AU "AU: AUDelay (Apple)" "Apple: AUDelay" "" 1635083896<56535441554479417070>
+      YmJiYg==
+    >
+    WAK 0 0
+    BYPASS 0 0 0
+    <VST "VST3: EZkeys 2 (Toontrack)" EZkeys_2.vst3 0 "" 740364727{ABCDEF019182FAEB546F6F6E455A6B32} ""
+      AAAAAA==
+    >
+    WAK 0 0
   >
   <FXCHAIN_REC
     BYPASS 0 0 0
@@ -127,6 +137,8 @@ def send(tmp_path):
     (1, '<VST "VST: ReaComp (Cockos)"', "AAAA"),
     (2, '<CLAP "CLAP: Surge XT (Surge Synth Team)"', "U3VyZ2U="),
     (3, '<JS "a <weird> name" ""', "0 - - -"),
+    (4, '<AU "AU: AUDelay (Apple)"', "YmJiYg=="),
+    (5, '<VST "VST3: EZkeys 2 (Toontrack)"', "AAAAAA=="),
 ])
 def test_every_plugin_type_is_found_at_its_index(send, fx_index, header, last_line):
     out = send("GetFXChunk", 0, fx_index)
@@ -146,8 +158,8 @@ def test_nested_blocks_stay_inside_the_plugin_and_siblings_stay_out(send):
 
 
 def test_input_and_take_fx_are_not_part_of_the_chain(send):
-    out = send("GetFXChunk", 0, 4)
-    assert out["ok"] is False and out["error"] == "FX not found at index 4"
+    out = send("GetFXChunk", 0, 6)
+    assert out["ok"] is False and out["error"] == "FX not found at index 6"
 
 
 def test_crlf_chunks_and_the_master_track(send):

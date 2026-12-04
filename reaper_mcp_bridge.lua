@@ -4,7 +4,7 @@
 -- - All DSL (Domain Specific Language) functions for natural language control
 -- Profile selection is handled by the Python MCP server, not this bridge
 
-local BRIDGE_VERSION = "1.11.0"
+local BRIDGE_VERSION = "1.12.0"
 local BRIDGE_SOURCE = debug and debug.getinfo and debug.getinfo(1, "S").source or ""
 local BRIDGE_PATH = BRIDGE_SOURCE:sub(1, 1) == "@" and BRIDGE_SOURCE:sub(2) or ""
 local INSTANCE_SECTION = "TwelveTake_REAPER_MCP"
@@ -2003,7 +2003,7 @@ end
 -- lands before the item start would otherwise end up with new_end < new_start, so the 1-tick
 -- min length runs last and turns that into a legal 1-tick note at the item start.
 -- out_of_bounds counts the RAW scaled position — where the scaling put the note, not where it
--- was legalised to.
+-- was legalized to.
 local function stretch_notes(notes, factor, pivot_ppq, filt, ctx)
     local targeted = {}
     for _, n in ipairs(notes) do
@@ -4269,11 +4269,6 @@ local function dispatch_call(fname, args)
                         reaper.Main_SaveProject(args[1] or 0, args[2] or false)
                         response.ok = true
                     
-                    elseif fname == "GetCursorPosition" then
-                        local pos = reaper.GetCursorPosition()
-                        response.ok = true
-                        response.ret = pos
-                    
                     elseif fname == "SetEditCurPos" then
                         if #args >= 1 then
                             reaper.SetEditCurPos(args[1], args[2] or true, args[3] or false)
@@ -5778,28 +5773,6 @@ local function dispatch_call(fname, args)
                             response.ok = false
                         end
                     
-                    elseif fname == "AddTakeToMediaItem" then
-                        -- Add take to media item
-                        if #args >= 1 then
-                            local take = reaper.AddTakeToMediaItem(args[1])
-                            response.ok = true
-                            response.ret = take
-                        else
-                            response.error = "AddTakeToMediaItem requires 1 argument"
-                            response.ok = false
-                        end
-                    
-                    elseif fname == "CountTakes" then
-                        -- Count takes in media item
-                        if #args >= 1 then
-                            local count = reaper.CountTakes(args[1])
-                            response.ok = true
-                            response.ret = count
-                        else
-                            response.error = "CountTakes requires 1 argument"
-                            response.ok = false
-                        end
-                    
                     elseif fname == "GetTake" then
                         -- Get take from item by indices
                         if #args >= 2 then
@@ -7096,29 +7069,6 @@ local function dispatch_call(fname, args)
                         response.ret = true
                         response.ok = true
 
-                    elseif fname == "TrackFX_CopyToTrack" then
-                        -- args: src_track, fx_index, dst_track, dst_position, is_move
-                        if #args >= 5 then
-                            local function trk(idx)
-                                if idx == -1 then return reaper.GetMasterTrack(0) end
-                                return reaper.GetTrack(0, idx)
-                            end
-                            local src, dst = trk(args[1]), trk(args[3])
-                            if src and dst then
-                                reaper.TrackFX_CopyToTrack(src, args[2], dst, args[4], args[5] and true or false)
-                                response.ret = true
-                                response.ok = true
-                            else
-                                response.error = "Track not found (src " .. tostring(args[1])
-                                    .. ", dst " .. tostring(args[3]) .. ")"
-                                response.ok = false
-                            end
-                        else
-                            response.error = "TrackFX_CopyToTrack requires 5 arguments (src_track, fx, dst_track, position, move)"
-                            response.ok = false
-                        end
-
-                    -- ===== v1.3.2: explicit handlers for tools that fell to the generic fallback =====
                     elseif fname == "MIDI_DeleteNote" then
                         -- args: track, item, note_index
                         if #args >= 3 then
@@ -7512,28 +7462,6 @@ local function dispatch_call(fname, args)
                             response.ok = false
                         end
                     
-                    elseif fname == "GetProjectPath" then
-                        -- Get project path
-                        if #args >= 1 then
-                            local path = reaper.GetProjectPath(args[1])
-                            response.ok = true
-                            response.ret = path or ""
-                        else
-                            response.error = "GetProjectPath requires 1 argument"
-                            response.ok = false
-                        end
-                    
-                    elseif fname == "GetProjectName" then
-                        -- Get project name
-                        if #args >= 1 then
-                            local name = reaper.GetProjectName(args[1])
-                            response.ok = true
-                            response.ret = name or ""
-                        else
-                            response.error = "GetProjectName requires 1 argument"
-                            response.ok = false
-                        end
-                    
                     elseif fname == "IsProjectDirty" then
                         -- Check if project is dirty
                         if #args >= 1 then
@@ -7722,21 +7650,6 @@ local function dispatch_call(fname, args)
                             response.ok = false
                         end
                     
-                    elseif fname == "EnumProjectMarkers" then
-                        -- Enumerate project markers
-                        if #args >= 1 then
-                            local retval, isrgn, pos, rgnend, name, markrgnindexnumber = reaper.EnumProjectMarkers(args[1])
-                            response.ok = retval > 0
-                            response.isrgn = isrgn
-                            response.pos = pos
-                            response.rgnend = rgnend
-                            response.name = name or ""
-                            response.markrgnindexnumber = markrgnindexnumber
-                        else
-                            response.error = "EnumProjectMarkers requires 1 argument"
-                            response.ok = false
-                        end
-                    
                     elseif fname == "EnumProjectMarkers3" then
                         -- Enumerate project markers with color
                         if #args >= 2 then
@@ -7750,18 +7663,6 @@ local function dispatch_call(fname, args)
                             response.color = color
                         else
                             response.error = "EnumProjectMarkers3 requires 2 arguments"
-                            response.ok = false
-                        end
-                    
-                    elseif fname == "CountProjectMarkers" then
-                        -- Count project markers
-                        if #args >= 1 then
-                            local num_markers, num_regions = reaper.CountProjectMarkers(args[1])
-                            response.ok = true
-                            response.num_markers = num_markers
-                            response.num_regions = num_regions
-                        else
-                            response.error = "CountProjectMarkers requires 1 argument"
                             response.ok = false
                         end
                     
@@ -7785,17 +7686,6 @@ local function dispatch_call(fname, args)
                             response.ok = false
                         end
                     
-                    elseif fname == "DeleteProjectMarker" then
-                        -- Delete project marker
-                        if #args >= 3 then
-                            local result = reaper.DeleteProjectMarker(args[1], args[2], args[3])
-                            response.ok = true
-                            response.ret = result
-                        else
-                            response.error = "DeleteProjectMarker requires 3 arguments"
-                            response.ok = false
-                        end
-                    
                     elseif fname == "GoToMarker" then
                         -- Go to marker
                         if #args >= 3 then
@@ -7814,23 +7704,6 @@ local function dispatch_call(fname, args)
                             response.ret = count
                         else
                             response.error = "CountTrackEnvelopes requires 1 argument"
-                            response.ok = false
-                        end
-                    
-                    elseif fname == "GetTrackName" then
-                        -- Get track name
-                        if #args >= 1 then
-                            local track = reaper.GetTrack(0, args[1])
-                            if track then
-                                local retval, name = reaper.GetTrackName(track)
-                                response.ok = retval
-                                response.ret = name or ""
-                            else
-                                response.error = "Track not found"
-                                response.ok = false
-                            end
-                        else
-                            response.error = "GetTrackName requires 1 argument"
                             response.ok = false
                         end
                     
@@ -8290,17 +8163,6 @@ local function dispatch_call(fname, args)
                             response.ok = false
                         end
                     
-                    elseif fname == "SetEditCurPos" then
-                        -- Set edit cursor position
-                        if #args >= 3 then
-                            reaper.SetEditCurPos(args[1], args[2], args[3])
-                            response.ok = true
-                            response.ret = true
-                        else
-                            response.error = "SetEditCurPos requires 3 arguments"
-                            response.ok = false
-                        end
-                    
                     elseif fname == "PCM_Source_BuildPeaks" then
                         -- Build peaks for PCM source
                         if #args >= 2 then
@@ -8347,34 +8209,6 @@ local function dispatch_call(fname, args)
                             response.ok = false
                         end
                     
-                    elseif fname == "DeleteExtState" then
-                        -- Delete extended state
-                        if #args >= 3 then
-                            reaper.DeleteExtState(args[1], args[2], args[3])
-                            response.ok = true
-                            response.ret = true
-                        else
-                            response.error = "DeleteExtState requires 3 arguments"
-                            response.ok = false
-                        end
-                    
-                    elseif fname == "GetResourcePath" then
-                        -- Get REAPER resource path
-                        local path = reaper.GetResourcePath()
-                        response.ok = true
-                        response.ret = path
-                    
-                    elseif fname == "ShowConsoleMsg" then
-                        -- Show console message
-                        if #args >= 1 then
-                            reaper.ShowConsoleMsg(args[1])
-                            response.ok = true
-                            response.ret = true
-                        else
-                            response.error = "ShowConsoleMsg requires 1 argument"
-                            response.ok = false
-                        end
-                    
                     elseif fname == "ValidatePtr" then
                         -- Validate pointer
                         if #args >= 2 then
@@ -8400,28 +8234,6 @@ local function dispatch_call(fname, args)
                             response.ret = true
                         else
                             response.error = "Main_openProject requires 1 argument"
-                            response.ok = false
-                        end
-                    
-                    elseif fname == "GetProjectName" then
-                        -- Get project name
-                        if #args >= 2 then
-                            local name = reaper.GetProjectName(args[1], args[2])
-                            response.ok = true
-                            response.ret = name
-                        else
-                            response.error = "GetProjectName requires 2 arguments"
-                            response.ok = false
-                        end
-                    
-                    elseif fname == "IsProjectDirty" then
-                        -- Check if project is dirty
-                        if #args >= 1 then
-                            local dirty = reaper.IsProjectDirty(args[1])
-                            response.ok = true
-                            response.ret = dirty
-                        else
-                            response.error = "IsProjectDirty requires 1 argument"
                             response.ok = false
                         end
                     

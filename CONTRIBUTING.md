@@ -35,7 +35,7 @@ a patch, and costs you a lot less.
 ## What CI here does and does not cover
 
 Public CI runs `ruff` and `pytest` across Linux, macOS and Windows on Python 3.10 to 3.13.
-But only a subset of the test suite is public: the mocked marshalling tests, the headless
+But only a subset of the test suite is public: the mocked marshaling tests, the headless
 bridge tests that run real Lua under `lupa`, and the tool-surface checks. The live suite,
 which drives a running REAPER, is private.
 

@@ -5,17 +5,20 @@ All notable changes to TwelveTake REAPER MCP are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [1.12.0] - 2026-12-04
 
-**Needs a bridge update** for the `get_track_fx_chunk` fix below.
+**This release needs the 1.12.0 bridge. After you update, run
+`uvx twelvetake-reaper-mcp@1.12.0 --install-bridge`, or `twelvetake-reaper-mcp --install-bridge` if
+you installed with pip.** If REAPER is running the 1.7.8 bridge or later, you do not have to do
+anything in REAPER. If you installed the bridge with ReaPack, synchronize your packages instead.
+Until the bridge is updated, every tool answers with what to do.
 
 ### Added
 - **`track_fx_copy_to_track`** copies an FX, with all its parameters and internal state, from one
   track to another (or duplicates it on the same track), like Ctrl+dragging it in REAPER.
   `position` places it in the destination chain (default: the end), and `move=True` removes it
   from the source. It checks that the FX and both tracks exist before copying, and returns the
-  FX's new index as `dest_fx_index`. Server only: it uses the bridge's existing
-  `TrackFX_CopyToTrack` handler, so no bridge update is needed.
+  FX's new index as `dest_fx_index`.
   *(Contributed by Artem Kolos, [@tipharez-allmighty](https://github.com/tipharez-allmighty), in
   [PR #26](https://github.com/TwelveTake-Studios/reaper-mcp/pull/26).)*
 

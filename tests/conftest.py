@@ -34,7 +34,7 @@ class Recorder:
       should one ever be written again.
     * Copying the args IS load-bearing: recording them by reference would let a tool mutate a
       dict it already sent (the filter object) and have the recorded call quietly agree with it,
-      defeating the marshalling assertions.
+      defeating the marshaling assertions.
     """
 
     def __init__(self, response=None):

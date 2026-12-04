@@ -1,7 +1,7 @@
 """Representative tool tests across domains, with REAPER mocked.
 
 These verify the two things every glue tool must get right: the REAPER function name +
-argument marshalling it sends, and that it returns the bridge response unchanged.
+argument marshaling it sends, and that it returns the bridge response unchanged.
 """
 
 import asyncio
@@ -47,7 +47,7 @@ def test_set_tempo(reaper):
     assert reaper.last == ("SetCurrentBPM", [0, 120.0, True])
 
 
-# --- argument marshalling ---
+# --- argument marshaling ---
 
 def test_set_track_pan(reaper):
     run(srv.set_track_pan(1, 0.5))
@@ -82,24 +82,24 @@ def test_response_is_returned_unchanged(reaper):
     assert run(srv.get_track_count()) == {"ok": True, "ret": 9}
 
 
-# --- Take FX (v1.3.0): addressing, marshalling, validation ---
+# --- Take FX (v1.3.0): addressing, marshaling, validation ---
 
-def test_take_fx_get_count_marshalling(reaper):
+def test_take_fx_get_count_marshaling(reaper):
     run(srv.take_fx_get_count(0, 1, 2))
     assert reaper.last == ("TakeFX_GetCount", [0, 1, 2])
 
 
-def test_take_fx_add_by_name_marshalling(reaper):
+def test_take_fx_add_by_name_marshaling(reaper):
     run(srv.take_fx_add_by_name(0, 1, 2, "ReaEQ"))
     assert reaper.last == ("TakeFX_AddByName", [0, 1, 2, "ReaEQ"])
 
 
-def test_take_fx_get_param_marshalling(reaper):
+def test_take_fx_get_param_marshaling(reaper):
     run(srv.take_fx_get_param(0, 1, 2, 3, 4))
     assert reaper.last == ("TakeFX_GetParam", [0, 1, 2, 3, 4])
 
 
-def test_take_fx_set_param_marshalling(reaper):
+def test_take_fx_set_param_marshaling(reaper):
     run(srv.take_fx_set_param(0, 1, 2, 3, 4, 0.5))
     assert reaper.last == ("TakeFX_SetParam", [0, 1, 2, 3, 4, 0.5])
 
@@ -109,7 +109,7 @@ def test_take_fx_set_enabled_passes_bool(reaper):
     assert reaper.last == ("TakeFX_SetEnabled", [0, 1, 2, 3, True])
 
 
-def test_take_fx_delete_marshalling(reaper):
+def test_take_fx_delete_marshaling(reaper):
     run(srv.take_fx_delete(0, 1, 2, 3))
     assert reaper.last == ("TakeFX_Delete", [0, 1, 2, 3])
 
@@ -130,37 +130,37 @@ def test_take_fx_negative_fx_index_is_rejected(reaper):
 
 # --- Takes & comping (v1.3.0 Phase B) ---
 
-def test_get_takes_marshalling(reaper):
+def test_get_takes_marshaling(reaper):
     run(srv.get_takes(0, 1))
     assert reaper.last == ("GetTakes", [0, 1])
 
 
-def test_get_active_take_marshalling(reaper):
+def test_get_active_take_marshaling(reaper):
     run(srv.get_active_take(0, 1))
     assert reaper.last == ("GetActiveTakeIndex", [0, 1])
 
 
-def test_set_active_take_marshalling(reaper):
+def test_set_active_take_marshaling(reaper):
     run(srv.set_active_take(0, 1, 2))
     assert reaper.last == ("SetActiveTakeByIndex", [0, 1, 2])
 
 
-def test_explode_takes_marshalling(reaper):
+def test_explode_takes_marshaling(reaper):
     run(srv.explode_takes(0, 1))
     assert reaper.last == ("ExplodeTakes", [0, 1])
 
 
-def test_crop_to_active_take_marshalling(reaper):
+def test_crop_to_active_take_marshaling(reaper):
     run(srv.crop_to_active_take(0, 1))
     assert reaper.last == ("CropToActiveTake", [0, 1])
 
 
-def test_delete_take_marshalling(reaper):
+def test_delete_take_marshaling(reaper):
     run(srv.delete_take(0, 1, 2))
     assert reaper.last == ("DeleteTakeByIndex", [0, 1, 2])
 
 
-def test_select_comp_lane_marshalling(reaper):
+def test_select_comp_lane_marshaling(reaper):
     run(srv.select_comp_lane(3, 1))
     assert reaper.last == ("SelectCompLane", [3, 1])
 
@@ -312,7 +312,7 @@ def test_master_send(reaper):
 
 # --- v1.3.2: explicit handlers for the remaining generic-fallback victims ---
 
-def test_midi_item_tools_marshalling(reaper):
+def test_midi_item_tools_marshaling(reaper):
     run(srv.delete_midi_note(0, 1, 2))
     assert reaper.last == ("MIDI_DeleteNote", [0, 1, 2])
     run(srv.clear_midi_item(0, 1))
@@ -321,14 +321,14 @@ def test_midi_item_tools_marshalling(reaper):
     assert reaper.last == ("GetMIDIItemInfo", [0, 1])
 
 
-def test_item_edit_tools_marshalling(reaper):
+def test_item_edit_tools_marshaling(reaper):
     run(srv.split_item(0, 1, 2.5))
     assert reaper.last == ("SplitMediaItem", [0, 1, 2.5])
     run(srv.duplicate_item(0, 1))
     assert reaper.last == ("DuplicateItem", [0, 1])
 
 
-def test_envelope_tools_marshalling(reaper):
+def test_envelope_tools_marshaling(reaper):
     run(srv.add_envelope_point(0, "Volume", 1.5, 0.7))
     assert reaper.last == ("InsertEnvelopePoint", [0, "Volume", 1.5, 0.7, 0, 0, False, False, None])
     run(srv.add_envelope_point(0, "Volume", 1.5, value_db=-6.0, shape=2))
@@ -345,7 +345,7 @@ def test_envelope_tools_marshalling(reaper):
     assert reaper.last == ("SetEnvelopeArm", [0, "Volume", True])
 
 
-def test_create_click_track_marshalling(reaper):
+def test_create_click_track_marshaling(reaper):
     run(srv.create_click_track())
     assert reaper.last == ("CreateClickTrack", [0.0, -1, "Click"])
     run(srv.create_click_track(4.0, 60.0, "Metronome"))
@@ -796,7 +796,7 @@ def test_add_parallel_compression_reports_a_failed_rename(monkeypatch, batch_thr
     assert result["bus_track_index"] == 3
 
 
-def test_fx_preset_tools_marshalling(reaper):
+def test_fx_preset_tools_marshaling(reaper):
     run(srv.get_fx_presets(0, 1))
     assert reaper.last == ("TrackFX_GetPresetList", [0, 1])
     run(srv.save_fx_preset(0, 1, "My Preset"))

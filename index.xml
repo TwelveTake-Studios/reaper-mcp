@@ -19,12 +19,14 @@
         <link rel="website">https://twelvetake.com/tools/reaper-mcp/</link>
         <link rel="repository">https://github.com/TwelveTake-Studios/reaper-mcp</link>
       </metadata>
-      <version name="1.11.0" author="TwelveTake Studios" time="2026-11-09T14:35:55Z">
-        <changelog><![CDATA[This release needs the 1.11.0 bridge. After you update, run uvx twelvetake-reaper-mcp@1.11.0 --install-bridge, or twelvetake-reaper-mcp --install-bridge if you installed with pip. If REAPER is running the 1.7.8 bridge or later, you don't have to do anything in REAPER. If you installed the bridge with ReaPack, synchronize your packages instead. Until the bridge is updated, every tool answers with what to do.
+      <version name="1.12.0" author="TwelveTake Studios" time="2026-12-04T15:36:19Z">
+        <changelog><![CDATA[This release needs the 1.12.0 bridge. After you update, run uvx twelvetake-reaper-mcp@1.12.0 --install-bridge, or twelvetake-reaper-mcp --install-bridge if you installed with pip. If REAPER is running the 1.7.8 bridge or later, you do not have to do anything in REAPER. If you installed the bridge with ReaPack, synchronize your packages instead. Until the bridge is updated, every tool answers with what to do.
 Added:
-- find_silence finds the quiet stretches in an item's audio, or in every audio item on a track: where nothing peaks above threshold_db (-40 dBFS unless you say otherwise) for at least min_length_s (0.5 s). Each stretch comes back in project seconds with its edges measured to the sample, and says whether it touches the item's start or end, so you can split or trim exactly on it. Take offset, play rate, reversed takes and looped items are mapped; MIDI and empty items are listed as skipped. It reads the audio before item and take volume, fades and FX, and adds no undo step.]]></changelog>
-        <source main="main">https://github.com/TwelveTake-Studios/reaper-mcp/raw/v1.11.0/reaper_mcp_bridge.lua</source>
-        <source type="effect" file="twelvetake_mcp_analyzer.jsfx">https://github.com/TwelveTake-Studios/reaper-mcp/raw/v1.11.0/twelvetake_mcp_analyzer.jsfx</source>
+- track_fx_copy_to_track copies an FX, with all its parameters and internal state, from one track to another (or duplicates it on the same track), like Ctrl+dragging it in REAPER. position places it in the destination chain (default: the end), and move=True removes it from the source. It checks that the FX and both tracks exist before copying, and returns the FX's new index as dest_fx_index. (Contributed by Artem Kolos, @tipharez-allmighty, in PR #26.)
+Fixed:
+- get_track_fx_chunk could not see LV2, CLAP, AU or other non-VST plugins. It found FX by searching for <VST, <VST3 and <JS, so any other plugin type returned "FX not found" and shifted the index of every FX after it. It now reads the chain line by line, as REAPER writes it: each entry starts with BYPASS, and its first block is the plugin, whatever the type. Input FX and take FX no longer count toward the index, and a plugin name containing < or > no longer cuts the chunk short. (Contributed by Artem Kolos, @tipharez-allmighty, in PR #27.)]]></changelog>
+        <source main="main">https://github.com/TwelveTake-Studios/reaper-mcp/raw/v1.12.0/reaper_mcp_bridge.lua</source>
+        <source type="effect" file="twelvetake_mcp_analyzer.jsfx">https://github.com/TwelveTake-Studios/reaper-mcp/raw/v1.12.0/twelvetake_mcp_analyzer.jsfx</source>
       </version>
     </reapack>
   </category>

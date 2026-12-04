@@ -11,7 +11,7 @@ Author: TwelveTake Studios LLC
 License: MIT
 """
 
-__version__ = "1.11.0"
+__version__ = "1.12.0"
 
 import os
 import asyncio
@@ -124,7 +124,7 @@ BRIDGE_DIR_PROBLEM = bridge_dir_problem(BRIDGE_DIR)
 # its Scripts folder, deployed by hand, so the halves drift. Anything older cannot answer
 # GetBridgeVersion and is reported as out of date instead of failing in obscure ways.
 def min_bridge_version(platform: str = sys.platform) -> str:
-    return "1.11.0"
+    return "1.12.0"
 
 
 MIN_BRIDGE_VERSION = min_bridge_version()
