@@ -1374,6 +1374,49 @@ local function track_fx_block(chunk, fx_index)
     return nil, "FX not found at index " .. tostring(fx_index)
 end
 
+-- Insert one FX into a track from its block in a saved FX chain (BYPASS through WAK).
+-- REAPER does the parsing: the block goes into a temporary track's chunk, then
+-- TrackFX_CopyToTrack moves it, full state included, to the destination, and the
+-- temporary track is deleted. All of it lands in the request's single undo step.
+local function InsertFXFromChunk(track_index, position, fx_block)
+    if type(fx_block) ~= "string" or not fx_block:find("^%s*BYPASS") then
+        return {ok = false, error = "fx_block must be an FX chain entry starting with BYPASS"}
+    end
+    local dest = track_index == -1 and reaper.GetMasterTrack(0) or reaper.GetTrack(0, track_index)
+    if not dest then
+        return {ok = false, error = "Track not found"}
+    end
+    local count = reaper.TrackFX_GetCount(dest)
+    if type(position) ~= "number" or position < 0 or position > count then
+        position = count
+    end
+
+    reaper.PreventUIRefresh(1)
+    local temp_index = reaper.CountTracks(0)
+    reaper.InsertTrackAtIndex(temp_index, false)
+    local temp = reaper.GetTrack(0, temp_index)
+    local loaded = false
+    local ok, chunk = reaper.GetTrackStateChunk(temp, "", false)
+    if ok and not chunk:find("<FXCHAIN", 1, true) then
+        local body = fx_block:gsub("%s*$", "")
+        local fxchain = "<FXCHAIN\nSHOW 0\nLASTSEL 0\nDOCKED 0\n" .. body .. "\n>\n"
+        local replaced, n = chunk:gsub(">%s*$", function() return fxchain .. ">" end)
+        if n == 1 and reaper.SetTrackStateChunk(temp, replaced, false)
+                and reaper.TrackFX_GetCount(temp) == 1 then
+            reaper.TrackFX_CopyToTrack(temp, 0, dest, position, true)
+            loaded = true
+        end
+    end
+    reaper.DeleteTrack(temp)
+    reaper.PreventUIRefresh(-1)
+
+    if not loaded then
+        return {ok = false, error = "REAPER could not load the FX from its chunk"}
+    end
+    local _, name = reaper.TrackFX_GetFXName(dest, position, "")
+    return {ok = true, dest_fx_index = position, name = name}
+end
+
 -- Report the deployed bridge's version so the server can detect a stale script.
 -- REAPER runs whatever copy lives in its Scripts folder and that copy is deployed by
 -- hand, so the two halves drift apart silently. A bridge older than this answers
@@ -1401,6 +1444,7 @@ end
 DSL_FUNCTIONS = {
     -- Bridge metadata
     GetBridgeVersion = GetBridgeVersion,
+    InsertFXFromChunk = InsertFXFromChunk,
     ReloadBridge = ReloadBridge,
 
     -- Track info
