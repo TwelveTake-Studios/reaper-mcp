@@ -1325,6 +1325,60 @@ local function GetProjectSummary()
     }
 end
 
+-- Return the state block of FX `fx_index` in a track chunk's FX chain, or nil and an error.
+-- Works line by line, the way REAPER writes chunks: each chain entry starts with a BYPASS
+-- line, and the first <...> block after it is the plugin, whatever its type (VST, VST3,
+-- JS, LV2, CLAP, AU, DX, video). Later blocks in the same entry (PARMENV, COMMENT) are not
+-- the plugin, and blocks outside the track's own <FXCHAIN> (input FX, take FX) never count.
+local function track_fx_block(chunk, fx_index)
+    local depth, chain_depth, current = 0, nil, -1
+    local want_block, capture, capture_depth = false, nil, nil
+    local found_chain = false
+    for line in (chunk .. "\n"):gmatch("(.-)\r?\n") do
+        local trimmed = line:match("^%s*(.-)%s*$")
+        local opens = trimmed:sub(1, 1) == "<"
+        local closes = trimmed == ">"
+        if capture then
+            capture[#capture + 1] = line
+            if opens then
+                depth = depth + 1
+            elseif closes then
+                depth = depth - 1
+                if depth == capture_depth then
+                    return table.concat(capture, "\n")
+                end
+            end
+        else
+            if chain_depth and depth == chain_depth then
+                if trimmed:match("^BYPASS%s") or trimmed == "BYPASS" then
+                    current = current + 1
+                    want_block = true
+                elseif opens and want_block then
+                    want_block = false
+                    if current == fx_index then
+                        capture, capture_depth = {line}, depth
+                    end
+                elseif closes then
+                    chain_depth = nil
+                end
+            end
+            if opens then
+                local tag = trimmed:match("^<(%S+)")
+                depth = depth + 1
+                if tag == "FXCHAIN" and depth == 2 and not found_chain then
+                    chain_depth, found_chain = depth, true
+                end
+            elseif closes then
+                depth = depth - 1
+            end
+        end
+    end
+    if not found_chain then
+        return nil, "No FX chain found on track"
+    end
+    return nil, "FX not found at index " .. tostring(fx_index)
+end
+
 -- Report the deployed bridge's version so the server can detect a stale script.
 -- REAPER runs whatever copy lives in its Scripts folder and that copy is deployed by
 -- hand, so the two halves drift apart silently. A bridge older than this answers
@@ -3642,103 +3696,25 @@ local function dispatch_call(fname, args)
                         end
 
                     elseif fname == "GetFXChunk" then
-                        -- Get FX state chunk (for reading VSTi state like EZkeys)
+                        -- Get one FX's state block from the track's FX chain, any plugin type
                         if #args >= 2 then
-                            local track = nil
-                            local track_index = args[1]
-                            local fx_index = args[2]
-
-                            if track_index == -1 then
+                            local track
+                            if args[1] == -1 then
                                 track = reaper.GetMasterTrack(0)
                             else
-                                track = reaper.GetTrack(0, track_index)
+                                track = reaper.GetTrack(0, args[1])
                             end
-
                             if track then
-                                -- Get the full track state chunk
                                 local retval, chunk = reaper.GetTrackStateChunk(track, "", false)
                                 if retval and chunk then
-                                    -- Parse out the specific FX chunk
-                                    -- FX are in <FXCHAIN> section, each FX starts with <VST or <JS etc
-                                    local fx_count = 0
-                                    local in_fxchain = false
-                                    local fx_start = nil
-                                    local bracket_depth = 0
-                                    local fx_chunk = nil
-
-                                    -- Find the FX chain section
-                                    local fxchain_start = chunk:find("<FXCHAIN")
-                                    if fxchain_start then
-                                        local fxchain_section = chunk:sub(fxchain_start)
-
-                                        -- Find all FX entries (VST, VST3, JS, etc)
-                                        local pos = 1
-                                        local current_fx = -1
-
-                                        while true do
-                                            -- Look for FX start markers
-                                            local vst_pos = fxchain_section:find("\n%s*<VST[^>]*>", pos)
-                                            local vst3_pos = fxchain_section:find("\n%s*<VST3[^>]*>", pos)
-                                            local js_pos = fxchain_section:find("\n%s*<JS[^>]*>", pos)
-
-                                            -- Find earliest match
-                                            local next_fx = nil
-                                            local next_pos = nil
-
-                                            if vst_pos and (not next_pos or vst_pos < next_pos) then
-                                                next_pos = vst_pos
-                                            end
-                                            if vst3_pos and (not next_pos or vst3_pos < next_pos) then
-                                                next_pos = vst3_pos
-                                            end
-                                            if js_pos and (not next_pos or js_pos < next_pos) then
-                                                next_pos = js_pos
-                                            end
-
-                                            if not next_pos then break end
-
-                                            current_fx = current_fx + 1
-
-                                            if current_fx == fx_index then
-                                                -- Found the target FX, extract its chunk
-                                                -- Find the matching closing >
-                                                local depth = 1
-                                                local i = next_pos + 1
-                                                -- Skip to first <
-                                                while i <= #fxchain_section and fxchain_section:sub(i, i) ~= "<" do
-                                                    i = i + 1
-                                                end
-                                                local fx_chunk_start = i
-                                                i = i + 1
-
-                                                while i <= #fxchain_section and depth > 0 do
-                                                    local c = fxchain_section:sub(i, i)
-                                                    if c == "<" then
-                                                        depth = depth + 1
-                                                    elseif c == ">" then
-                                                        depth = depth - 1
-                                                    end
-                                                    i = i + 1
-                                                end
-
-                                                fx_chunk = fxchain_section:sub(fx_chunk_start, i - 1)
-                                                break
-                                            end
-
-                                            pos = next_pos + 1
-                                        end
-
-                                        if fx_chunk then
-                                            response.ok = true
-                                            response.chunk = fx_chunk
-                                            response.fx_index = fx_index
-                                        else
-                                            response.ok = false
-                                            response.error = "FX not found at index " .. tostring(fx_index)
-                                        end
+                                    local fx_chunk, err = track_fx_block(chunk, args[2])
+                                    if fx_chunk then
+                                        response.ok = true
+                                        response.chunk = fx_chunk
+                                        response.fx_index = args[2]
                                     else
                                         response.ok = false
-                                        response.error = "No FX chain found on track"
+                                        response.error = err
                                     end
                                 else
                                     response.ok = false

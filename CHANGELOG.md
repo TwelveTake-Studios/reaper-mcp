@@ -5,6 +5,18 @@ All notable changes to TwelveTake REAPER MCP are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+**Needs a bridge update** for the fix below; the server is unchanged.
+
+### Fixed
+- **`get_track_fx_chunk` could not see LV2, CLAP, AU or other non-VST plugins.** It found FX by
+  searching for `<VST`, `<VST3` and `<JS`, so any other plugin type returned "FX not found" and
+  shifted the index of every FX after it. It now reads the chain line by line, as REAPER writes
+  it: each entry starts with `BYPASS`, and its first block is the plugin, whatever the type.
+  Input FX and take FX no longer count toward the index, and a plugin name containing `<` or
+  `>` no longer cuts the chunk short.
+
 ## [1.11.0] - 2026-11-09
 
 **This release needs the 1.11.0 bridge. After you update, run
