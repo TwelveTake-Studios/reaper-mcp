@@ -2,7 +2,7 @@
 
 A [TwelveTake Studios](https://twelvetake.com) project.
 
-[![Tools](https://img.shields.io/badge/tools-189-blue)](https://github.com/TwelveTake-Studios/reaper-mcp)
+[![Tools](https://img.shields.io/badge/tools-191-blue)](https://github.com/TwelveTake-Studios/reaper-mcp)
 [![Buy Me a Coffee](https://img.shields.io/badge/Buy%20Me%20a%20Coffee-support-yellow)](https://buymeacoffee.com/twelvetake)
 [![Ko-fi](https://img.shields.io/badge/Ko--fi-support-ff5e5b)](https://ko-fi.com/twelvetake)
 
@@ -35,7 +35,7 @@ In addition to direct control of REAPER, the server includes workflow tools that
   don't install anything else in REAPER
 - Copy the script, run it, connect your AI assistant
 
-### 189 Tools Covering Real Production Needs
+### 191 Tools Covering Real Production Needs
 
 - **Full FX control** — add/remove plugins, get/set any parameter by index, manage presets, bypass
 - **FX parameter automation** — automate any plugin knob (flanger depth, filter cutoff, etc.)
@@ -366,7 +366,7 @@ ever reached REAPER. `REAPER_COMM_MODE` no longer does anything.
 | `set_track_input(index, input)` | Set record input |
 | `set_track_monitor(index, mode)` | Set monitor mode |
 
-### FX Operations (17 tools)
+### FX Operations (19 tools)
 
 | Tool | Description |
 |------|-------------|
@@ -375,6 +375,8 @@ ever reached REAPER. `REAPER_COMM_MODE` no longer does anything.
 | `track_fx_add_by_name(index, name, position?)` | Add FX plugin (optionally at position) |
 | `track_fx_move(index, fx_index, new_position)` | Reorder FX in the chain |
 | `track_fx_copy_to_track(src_index, fx_index, dest_index, position?, move?)` | Copy or move FX with its settings to another track |
+| `get_project_file_fx(rpp_path)` | List each track's FX in another saved project |
+| `import_fx_from_project(rpp_path, src_index, fx_index, dest_index, position?)` | Copy FX (or the whole chain) with its settings from another project |
 | `track_fx_delete(index, fx_index)` | Remove FX |
 | `track_fx_get_name(index, fx_index)` | Get FX name |
 | `track_fx_get_enabled(index, fx_index)` | Check if enabled |
