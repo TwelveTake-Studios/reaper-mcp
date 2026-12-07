@@ -67,13 +67,17 @@ The largest external contribution to this project, across three releases.
 
 ### Artem Kolos, [@tipharez-allmighty](https://github.com/tipharez-allmighty)
 
+- **[PR #28](https://github.com/TwelveTake-Studios/reaper-mcp/pull/28)** - added
+  `get_project_file_fx` and `import_fx_from_project`, which bring an FX, or a track's whole chain,
+  with its settings from another saved project into the open one, with a new bridge function, lupa
+  tests and a live check on Linux. Ships in **v1.13.0**.
 - **[PR #27](https://github.com/TwelveTake-Studios/reaper-mcp/pull/27)** - found that
   `get_track_fx_chunk` could not see CLAP, LV2, AU or other non-VST plugins, so every FX after
   one came back at the wrong index, and rewrote the bridge's chain reader to follow REAPER's own
-  layout, with lupa tests and a live check on Linux. Merged 2026-12-04; ships in the next release.
+  layout, with lupa tests and a live check on Linux. Shipped in **v1.12.0**.
 - **[PR #26](https://github.com/TwelveTake-Studios/reaper-mcp/pull/26)** - added
   `track_fx_copy_to_track`, which copies or moves an FX with its settings to another track and
-  checks the FX and both tracks exist before it does. Merged 2026-12-04; ships in the next release.
+  checks the FX and both tracks exist before it does. Shipped in **v1.12.0**.
 
 ---
 

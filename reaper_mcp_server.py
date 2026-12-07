@@ -11,7 +11,7 @@ Author: TwelveTake Studios LLC
 License: MIT
 """
 
-__version__ = "1.12.0"
+__version__ = "1.13.0"
 
 import os
 import asyncio
@@ -124,7 +124,7 @@ BRIDGE_DIR_PROBLEM = bridge_dir_problem(BRIDGE_DIR)
 # its Scripts folder, deployed by hand, so the halves drift. Anything older cannot answer
 # GetBridgeVersion and is reported as out of date instead of failing in obscure ways.
 def min_bridge_version(platform: str = sys.platform) -> str:
-    return "1.12.0"
+    return "1.13.0"
 
 
 MIN_BRIDGE_VERSION = min_bridge_version()
@@ -154,7 +154,67 @@ try:
 except ValueError:
     RENDER_TIMEOUT = 600.0
 
+try:
+    FX_LOAD_TIMEOUT = float(os.getenv("REAPER_FX_LOAD_TIMEOUT", "60.0"))
+    if FX_LOAD_TIMEOUT <= 0:
+        raise ValueError
+except ValueError:
+    FX_LOAD_TIMEOUT = 60.0
+
 RENDER_DELAY_START = 16 << 16
+
+
+# Access settings
+
+def setting_on(name: str, default: bool) -> bool:
+    raw = os.getenv(name)
+    if raw is None or not raw.strip():
+        return default
+    return raw.strip().lower() not in ("0", "false", "no", "off")
+
+
+def parse_allowed_paths(raw: Optional[str]) -> tuple:
+    if raw is None or not raw.strip():
+        return [], None
+    folders = []
+    for entry in raw.split(os.pathsep):
+        entry = entry.strip()
+        if not entry:
+            continue
+        if not Path(entry).is_absolute():
+            return [], f"REAPER_MCP_ALLOWED_PATHS lists a folder that is not a full path: {entry!r}"
+        folders.append(os.path.realpath(entry))
+    if not folders:
+        return [], "REAPER_MCP_ALLOWED_PATHS is set but lists no folders"
+    return folders, None
+
+
+def parse_tool_list(raw: Optional[str]) -> list:
+    if raw is None:
+        return []
+    return [name.strip() for name in raw.split(",") if name.strip()]
+
+
+def path_is_approved(path, folders: list) -> bool:
+    if not folders:
+        return True
+    if not isinstance(path, str) or not path.strip() or not Path(path).is_absolute():
+        return False
+    target = os.path.normcase(os.path.realpath(path))
+    for folder in folders:
+        root = os.path.normcase(folder)
+        try:
+            if os.path.commonpath([root, target]) == root:
+                return True
+        except ValueError:
+            continue
+    return False
+
+
+ALLOWED_PATHS, ACCESS_PROBLEM = parse_allowed_paths(os.getenv("REAPER_MCP_ALLOWED_PATHS"))
+ALLOW_UNSAVED = setting_on("REAPER_MCP_ALLOW_UNSAVED", True)
+ALLOW_ACTIONS = setting_on("REAPER_MCP_ALLOW_ACTIONS", False)
+DISABLED_TOOLS = parse_tool_list(os.getenv("REAPER_MCP_DISABLED_TOOLS"))
 
 # Create MCP server
 mcp = FastMCP(
@@ -1099,25 +1159,17 @@ async def import_fx_from_project(
     else:
         return {"ok": False, "error": f"No FX {fx_index} on track {src_track_index} of that "
                                       f"project (it has {have}); see get_project_file_fx"}
-    timeout = max(FILE_TIMEOUT, 60.0 * len(chosen))
+    timeout = max(FILE_TIMEOUT, FX_LOAD_TIMEOUT * len(chosen))
     if len(chosen) == 1:
         result = await reaper_call("InsertFXFromChunk", dest_track_index, position,
                                    chosen[0]["block"], timeout=timeout)
         results = [result]
     else:
-        start = position
-        if start < 0:
-            count = await reaper_call("TrackFX_GetCount", dest_track_index)
-            if not count.get("ok"):
-                return count
-            start = count.get("ret", 0)
         result = await reaper_batch(*[
-            ("InsertFXFromChunk", dest_track_index, start + i, fx["block"])
+            ("InsertFXFromChunk", dest_track_index, position + i if position >= 0 else -1, fx["block"])
             for i, fx in enumerate(chosen)
         ], timeout=timeout)
         results = result.get("results", [])
-    if "Unknown function" in str(result.get("error", "")):
-        return {"ok": False, "error": stale_bridge_hint(None)}
     if len(chosen) == 1:
         if result.get("ok"):
             result["fx_name"] = chosen[0]["name"]
@@ -4541,6 +4593,144 @@ def require_failure_reasons() -> list:
 FAILURE_REASON_TOOLS = require_failure_reasons()
 
 
+PATH_ARGUMENTS = {
+    "open_project": "path",
+    "insert_audio_file": "file_path",
+    "render_project": "output_path",
+    "render_region": "output_path",
+    "get_project_file_fx": "rpp_path",
+    "import_fx_from_project": "rpp_path",
+}
+ACTION_TOOLS = frozenset({"run_action", "run_action_by_name"})
+PROJECT_CHECK_EXEMPT = frozenset({"open_project", "create_project"})
+_access_checked = contextvars.ContextVar("access_checked", default=False)
+
+
+def _refusal(error: str) -> dict:
+    return {"ok": False, "error": error, "allowed_paths": list(ALLOWED_PATHS)}
+
+
+async def access_refusal(name: str, fn, args: tuple, kwargs: dict) -> Optional[dict]:
+    if ACCESS_PROBLEM:
+        return {"ok": False, "error": ACCESS_PROBLEM}
+    if not ALLOWED_PATHS:
+        return None
+    if name in ACTION_TOOLS and not ALLOW_ACTIONS:
+        return _refusal(
+            f"{name} is turned off while REAPER_MCP_ALLOWED_PATHS is set, because a REAPER "
+            "action can open, save or render any file. Set REAPER_MCP_ALLOW_ACTIONS=1 to allow it."
+        )
+    argument = PATH_ARGUMENTS.get(name)
+    if argument:
+        try:
+            path = inspect.signature(fn).bind_partial(*args, **kwargs).arguments.get(argument)
+        except TypeError:
+            path = None
+        if not path_is_approved(path, ALLOWED_PATHS):
+            refusal = _refusal(
+                f"{argument} is not a full path inside a folder listed in REAPER_MCP_ALLOWED_PATHS. "
+                "Give a full path inside one of the allowed_paths."
+            )
+            refusal[argument] = path
+            return refusal
+    if name == "create_project" and not ALLOW_UNSAVED:
+        return _refusal(
+            "create_project makes an unsaved project, and REAPER_MCP_ALLOW_UNSAVED is off. "
+            "Open a saved project inside the allowed_paths with open_project."
+        )
+    if name in PROJECT_CHECK_EXEMPT:
+        return None
+    current = await reaper_call("GetProjectFileName")
+    if not current.get("ok"):
+        return current
+    project = current.get("ret") or ""
+    if not project:
+        if ALLOW_UNSAVED:
+            return None
+        return _refusal(
+            "The project open in REAPER has not been saved, and REAPER_MCP_ALLOW_UNSAVED is off. "
+            "Open a saved project inside the allowed_paths with open_project."
+        )
+    if not path_is_approved(project, ALLOWED_PATHS):
+        refusal = _refusal(
+            "The project open in REAPER is not inside a folder listed in REAPER_MCP_ALLOWED_PATHS. "
+            "Open a project inside the allowed_paths with open_project."
+        )
+        refusal["project"] = project
+        return refusal
+    return None
+
+
+def _within_allowed_paths(fn, name):
+    @functools.wraps(fn)
+    async def call(*args, **kwargs):
+        if _access_checked.get():
+            return await fn(*args, **kwargs)
+        refusal = await access_refusal(name, fn, args, kwargs)
+        if refusal is not None:
+            return refusal
+        token = _access_checked.set(True)
+        try:
+            return await fn(*args, **kwargs)
+        finally:
+            _access_checked.reset(token)
+    call.limits_access = True
+    return call
+
+
+def restrict_tools_to_allowed_paths() -> list:
+    manager = getattr(mcp, "_tool_manager", None)
+    if manager is None or not callable(getattr(manager, "list_tools", None)):
+        return []
+    for tool in manager.list_tools():
+        tool.fn = _within_allowed_paths(tool.fn, tool.name)
+        globals()[tool.name] = tool.fn
+    return [tool.name for tool in manager.list_tools()]
+
+
+ACCESS_CHECKED_TOOLS = restrict_tools_to_allowed_paths()
+
+
+def remove_disabled_tools(names: list, server=None) -> tuple:
+    manager = getattr(server or mcp, "_tool_manager", None)
+    if manager is None or not callable(getattr(manager, "list_tools", None)):
+        return [], list(names)
+    registered = {tool.name for tool in manager.list_tools()}
+    removed, unknown = [], []
+    for name in names:
+        if name not in registered:
+            unknown.append(name)
+            continue
+        if callable(getattr(manager, "remove_tool", None)):
+            manager.remove_tool(name)
+        else:
+            manager._tools.pop(name, None)
+        registered.discard(name)
+        removed.append(name)
+    return removed, unknown
+
+
+DISABLED_TOOLS_REMOVED, DISABLED_TOOLS_UNKNOWN = remove_disabled_tools(DISABLED_TOOLS)
+
+
+def access_summary() -> list:
+    lines = []
+    if ACCESS_PROBLEM:
+        lines.append(f"access: error: {ACCESS_PROBLEM}")
+    elif ALLOWED_PATHS:
+        lines.append("access: limited to " + os.pathsep.join(ALLOWED_PATHS))
+        lines.append("access: unsaved projects " + ("allowed" if ALLOW_UNSAVED else "refused"))
+        lines.append("access: run_action and run_action_by_name "
+                     + ("allowed" if ALLOW_ACTIONS else "refused"))
+    else:
+        lines.append("access: not limited (REAPER_MCP_ALLOWED_PATHS is not set)")
+    if DISABLED_TOOLS_REMOVED:
+        lines.append("disabled tools: " + ", ".join(DISABLED_TOOLS_REMOVED))
+    if DISABLED_TOOLS_UNKNOWN:
+        lines.append("REAPER_MCP_DISABLED_TOOLS names no such tool: " + ", ".join(DISABLED_TOOLS_UNKNOWN))
+    return lines
+
+
 # --- MAIN ---
 
 BRIDGE_SCRIPT_NAME = "reaper_mcp_bridge.lua"
@@ -4561,6 +4751,7 @@ USAGE = f"""twelvetake-reaper-mcp {__version__}
                                              already installed (a ReaPack copy is preferred).
   twelvetake-reaper-mcp --remove-autostart   Remove that block, leaving the rest of the file.
   twelvetake-reaper-mcp --reload-bridge      Ask the running bridge to reload its script.
+  twelvetake-reaper-mcp --show-access        Print the folder limits and disabled tools in force.
   twelvetake-reaper-mcp --version            Print the version.
 
 If REAPER is running a bridge from 1.7.8 on, --install-bridge reloads it for you.
@@ -4571,6 +4762,24 @@ Environment:
   REAPER_BRIDGE_DIR       Override the bridge data directory.
   REAPER_RENDER_TIMEOUT   Seconds to wait for render_project, measure_loudness and
                           measure_spectrum to finish (default 600).
+  REAPER_FX_LOAD_TIMEOUT  Seconds to wait for each FX import_fx_from_project loads
+                          (default 60).
+  REAPER_MCP_ALLOWED_PATHS
+                          Folders the assistant may work in, separated by {os.pathsep!r}.
+                          When set, every tool is refused unless the open project
+                          is saved inside one of them, and file paths given to
+                          open_project, insert_audio_file, render_project and
+                          render_region must be inside one of them (default: unset,
+                          no limit).
+  REAPER_MCP_ALLOW_UNSAVED
+                          With folder limits on, 0 refuses work on a project that has
+                          never been saved (default 1).
+  REAPER_MCP_ALLOW_ACTIONS
+                          With folder limits on, 1 allows run_action and
+                          run_action_by_name (default 0).
+  REAPER_MCP_DISABLED_TOOLS
+                          Comma-separated tool names the server does not offer
+                          (default: none).
 """
 
 
@@ -4806,6 +5015,10 @@ def main():
                       reaper_resource_dir() / "Scripts" / BRIDGE_SCRIPT_NAME,
                       autostart_enabled(reaper_resource_dir() / "Scripts"))
         raise SystemExit(0)
+    if argv and argv[0] == "--show-access":
+        for line in access_summary():
+            print(line)
+        raise SystemExit(1 if ACCESS_PROBLEM else 0)
     if argv and argv[0] in ("--version", "-V"):
         print(__version__)
         raise SystemExit(0)
@@ -4822,6 +5035,9 @@ def main():
     if BRIDGE_DIR_PROBLEM:
         print(f"error: {BRIDGE_DIR_PROBLEM}", file=sys.stderr)
         raise SystemExit(1)
+    if ACCESS_PROBLEM:
+        print(f"error: {ACCESS_PROBLEM}", file=sys.stderr)
+        raise SystemExit(1)
 
     # This process starts its slot counter at 1, so orphans a dead process left in
     # high slots would otherwise sit in the mailbox forever, and every stale file
@@ -4835,6 +5051,8 @@ def main():
     # directory here is what turns "it just times out" into a one-look diagnosis.
     print(f"twelvetake-reaper-mcp {__version__} | bridge dir: {BRIDGE_DIR}",
           file=sys.stderr)
+    for line in access_summary():
+        print(line, file=sys.stderr)
     mcp.run()
 
 

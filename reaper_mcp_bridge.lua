@@ -4,7 +4,7 @@
 -- - All DSL (Domain Specific Language) functions for natural language control
 -- Profile selection is handled by the Python MCP server, not this bridge
 
-local BRIDGE_VERSION = "1.12.0"
+local BRIDGE_VERSION = "1.13.0"
 local BRIDGE_SOURCE = debug and debug.getinfo and debug.getinfo(1, "S").source or ""
 local BRIDGE_PATH = BRIDGE_SOURCE:sub(1, 1) == "@" and BRIDGE_SOURCE:sub(2) or ""
 local INSTANCE_SECTION = "TwelveTake_REAPER_MCP"
@@ -1374,10 +1374,6 @@ local function track_fx_block(chunk, fx_index)
     return nil, "FX not found at index " .. tostring(fx_index)
 end
 
--- Insert one FX into a track from its block in a saved FX chain (BYPASS through WAK).
--- REAPER does the parsing: the block goes into a temporary track's chunk, then
--- TrackFX_CopyToTrack moves it, full state included, to the destination, and the
--- temporary track is deleted. All of it lands in the request's single undo step.
 local function InsertFXFromChunk(track_index, position, fx_block)
     if type(fx_block) ~= "string" or not fx_block:find("^%s*BYPASS") then
         return {ok = false, error = "fx_block must be an FX chain entry starting with BYPASS"}
@@ -4309,6 +4305,11 @@ local function dispatch_call(fname, args)
                         response.ok = true
                         response.ret = path
                     
+                    elseif fname == "GetProjectFileName" then
+                        local _, project_file = reaper.EnumProjects(-1, "")
+                        response.ok = true
+                        response.ret = project_file or ""
+
                     elseif fname == "Main_SaveProject" then
                         reaper.Main_SaveProject(args[1] or 0, args[2] or false)
                         response.ok = true

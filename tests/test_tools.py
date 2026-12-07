@@ -384,7 +384,7 @@ def test_import_fx_from_project_sends_the_block(reaper, tmp_path):
     assert func == "InsertFXFromChunk" and args[:2] == [3, 0]
     assert args[2] == srv.parse_rpp_fx(RPP)[1]["fx"][1]["block"]
     assert out["ok"] and out["fx_name"] == "LV2: GxAmplifier-X (Guitarix team)"
-    assert reaper.last_timeout >= 60
+    assert reaper.last_timeout == srv.FX_LOAD_TIMEOUT
 
 
 @pytest.mark.parametrize("src, fx, dest", [(0, 2, 1), (5, 0, 1), (1, 0, 1), (0, 0, -2), (0, -2, 1)])
@@ -399,12 +399,10 @@ def test_import_fx_from_project_whole_chain_is_one_batch(reaper, batch_through, 
     f = tmp_path / "song.RPP"
     f.write_text(RPP, encoding="utf-8")
     monkeypatch.setattr(srv, "reaper_batch", batch_through(reaper))
-    reaper.response = {"ok": True, "ret": 2}
     out = run(srv.import_fx_from_project(str(f), 0, -1, 3))
     blocks = [fx["block"] for fx in srv.parse_rpp_fx(RPP)[1]["fx"]]
-    assert reaper.calls == [("TrackFX_GetCount", [3]),
-                            ("InsertFXFromChunk", [3, 2, blocks[0]]),
-                            ("InsertFXFromChunk", [3, 3, blocks[1]])]
+    assert reaper.calls == [("InsertFXFromChunk", [3, -1, blocks[0]]),
+                            ("InsertFXFromChunk", [3, -1, blocks[1]])]
     assert out["ok"] and [i["fx_name"] for i in out["imported"]] == [
         "VST: Loki Bass (Solemn Tones)", "LV2: GxAmplifier-X (Guitarix team)"]
 
@@ -439,12 +437,21 @@ def test_import_fx_from_project_whole_chain_of_an_empty_track(reaper, tmp_path):
     assert reaper.calls == []
 
 
-def test_import_fx_from_project_explains_an_old_bridge(reaper, tmp_path):
-    f = tmp_path / "song.RPP"
+def test_import_fx_from_project_waits_for_each_fx_to_load(reaper, monkeypatch, tmp_path):
+    f = tmp_path / "song.rpp"
     f.write_text(RPP, encoding="utf-8")
-    reaper.response = {"ok": False, "error": "Unknown function: InsertFXFromChunk"}
-    out = run(srv.import_fx_from_project(str(f), 0, 0, 1))
-    assert not out["ok"] and "--install-bridge" in out["error"]
+    monkeypatch.setattr(srv, "FX_LOAD_TIMEOUT", 45.0)
+    run(srv.import_fx_from_project(str(f), 0, 1, 3))
+    assert reaper.last_timeout == 45.0
+    seen = []
+
+    async def batch(*calls, timeout=None):
+        seen.append(timeout)
+        return {"ok": True, "results": [{"ok": True}] * len(calls)}
+
+    monkeypatch.setattr(srv, "reaper_batch", batch)
+    run(srv.import_fx_from_project(str(f), 0, -1, 3))
+    assert seen == [90.0]
 
 
 def test_peak_hold_and_clear(reaper):

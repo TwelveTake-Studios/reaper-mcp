@@ -5,19 +5,37 @@ All notable changes to TwelveTake REAPER MCP are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [1.13.0] - 2026-12-07
 
-**Needs a bridge update** for `import_fx_from_project` (new bridge function `InsertFXFromChunk`).
-With an older bridge, the tool answers with how to update it.
+**This release needs the 1.13.0 bridge. After you update, run
+`uvx twelvetake-reaper-mcp@1.13.0 --install-bridge`, or `twelvetake-reaper-mcp --install-bridge` if
+you installed with pip.** If REAPER is running the 1.7.8 bridge or later, you do not have to do
+anything in REAPER. If you installed the bridge with ReaPack, synchronize your packages instead.
+Until the bridge is updated, every tool answers with what to do.
 
 ### Added
-- **`get_project_file_fx`** lists the FX on each track (and the master) of a saved `.RPP`
-  project without opening it.
+- **Folder limits.** Set `REAPER_MCP_ALLOWED_PATHS` to the folders the assistant may work in, and
+  every tool is refused unless the project open in REAPER is saved inside one of them.
+  `open_project` still works, so the assistant can open an approved project. The paths given to
+  `open_project`, `insert_audio_file`, `render_project`, `render_region`, `get_project_file_fx`
+  and `import_fx_from_project` must be full paths inside one of the folders, with symbolic links
+  followed. `run_action` and `run_action_by_name` are refused unless
+  `REAPER_MCP_ALLOW_ACTIONS=1`, because an action can open, save or render any file.
+  `REAPER_MCP_ALLOW_UNSAVED=0` also refuses a project that has never been saved. Unset, nothing
+  changes. See "Limiting What the Assistant Can Reach" in the README.
+- **`get_project_file_fx`** lists the FX on each track, and the master, of a saved project
+  without opening it.
 - **`import_fx_from_project`** copies one of those FX, with all its parameters and plugin state,
-  into a track of the open project, as one undo step. REAPER loads the FX from its saved block
-  on a temporary track and moves it into place, so any plugin type works. The FX's automation
-  envelopes and FXID are not carried over.
-  `fx_index=-1` copies the track's whole chain, in order, still as one undo step.
+  into a track of the open project, as one undo step. `fx_index=-1` copies the track's whole chain
+  in order, still as one undo step; if an FX fails to load, it stops there and reports which FX
+  were imported. Any plugin type REAPER saves works. The FX's automation envelopes are not
+  carried over, because their points belong to the other project's timeline.
+  `REAPER_FX_LOAD_TIMEOUT` (default 60) is how many seconds it waits for each FX to load.
+  *(Contributed by Artem Kolos, [@tipharez-allmighty](https://github.com/tipharez-allmighty), in
+  [PR #28](https://github.com/TwelveTake-Studios/reaper-mcp/pull/28).)*
+- **`REAPER_MCP_DISABLED_TOOLS`** removes the named tools from the list the assistant sees.
+- **`--show-access`** prints the limits and disabled tools in force, and the server prints the same
+  lines to stderr when it starts.
 
 ## [1.12.0] - 2026-12-04
 

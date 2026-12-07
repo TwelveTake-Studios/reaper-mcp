@@ -346,8 +346,8 @@ def test_startup_banner_names_the_bridge_version():
 
 
 @pytest.mark.parametrize("platform", ["win32", "darwin", "linux", "cygwin", "msys"])
-def test_every_platform_requires_the_1_12_0_bridge_with_the_fx_chunk_fix(platform):
-    assert srv.min_bridge_version(platform) == "1.12.0"
+def test_every_platform_requires_the_1_13_0_bridge_with_the_project_file_check(platform):
+    assert srv.min_bridge_version(platform) == "1.13.0"
 
 
 def test_the_stale_bridge_hint_names_this_server_version():
