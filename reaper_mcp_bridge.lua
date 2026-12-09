@@ -743,6 +743,64 @@ local function FindMarker(name)
     return {ok = true, found = false}
 end
 
+-- Where an audio take's samples come from, so the audio can be read from disk.
+-- source_file is the recorded file itself, before item/take/track processing.
+-- source_offset is the time in that file heard at the item's start; from there the file
+-- plays forward at playrate, or backward when reversed. pitch and stretch_markers say what
+-- else bends it. source_offline is true while REAPER has the file offline; a reversed
+-- take's source_offset is then unknown and left out. MIDI and empty takes have no file.
+local function add_take_source(entry, take)
+    if not take or reaper.TakeIsMIDI(take) then
+        return entry
+    end
+    local source = reaper.GetMediaItemTake_Source(take)
+    if not source then
+        return entry
+    end
+    -- Map the take's start offset through each section wrapper (a section or a reversal)
+    -- down to the file: a reversed section counts its time from its own end.
+    local offset = reaper.GetMediaItemTakeInfo_Value(take, "D_STARTOFFS")
+    local reversed = false
+    local offset_known = true
+    local root = source
+    local parent = reaper.GetMediaSourceParent and reaper.GetMediaSourceParent(root)
+    while parent do
+        if reaper.PCM_Source_GetSectionInfo then
+            local ok, section_offset, section_length, rev = reaper.PCM_Source_GetSectionInfo(root)
+            if ok then
+                section_offset = section_offset or 0
+                if rev then
+                    if not section_length or section_length <= 0 then
+                        section_length = reaper.GetMediaSourceLength(parent) - section_offset
+                    end
+                    if section_length <= 0 then offset_known = false end
+                    offset = section_offset + section_length - offset
+                    reversed = not reversed
+                else
+                    offset = section_offset + offset
+                end
+            end
+        end
+        root = parent
+        parent = reaper.GetMediaSourceParent(root)
+    end
+    local file = reaper.GetMediaSourceFileName(root, "")
+    if file and file ~= "" then
+        entry.source_file = file
+    end
+    if reaper.GetMediaSourceSampleRate(root) <= 0 then
+        entry.source_offline = true
+    end
+    if offset_known then
+        entry.source_offset = offset
+    end
+    entry.playrate = reaper.GetMediaItemTakeInfo_Value(take, "D_PLAYRATE")
+    entry.pitch = reaper.GetMediaItemTakeInfo_Value(take, "D_PITCH")
+    entry.reversed = reversed
+    entry.stretch_markers = reaper.GetTakeNumStretchMarkers(take)
+    return entry
+end
+
 -- Get selected items
 local function GetSelectedItems()
     local items = as_array({})
@@ -771,14 +829,14 @@ local function GetSelectedItems()
                 name = reaper.GetTakeName(take) or ""
             end
             
-            table.insert(items, {
+            table.insert(items, add_take_source({
                 index = i,
                 track_index = track_index,
                 position = reaper.GetMediaItemInfo_Value(item, "D_POSITION"),
                 length = reaper.GetMediaItemInfo_Value(item, "D_LENGTH"),
                 name = name,
                 is_midi = is_midi
-            })
+            }, take))
         end
     end
     
@@ -805,14 +863,14 @@ local function GetAllItems()
                     name = reaper.GetTakeName(take) or ""
                 end
                 
-                table.insert(items, {
+                table.insert(items, add_take_source({
                     index = i,
                     track_index = t,
                     position = reaper.GetMediaItemInfo_Value(item, "D_POSITION"),
                     length = reaper.GetMediaItemInfo_Value(item, "D_LENGTH"),
                     name = name,
                     is_midi = is_midi
-                })
+                }, take))
             end
         end
     end
@@ -842,14 +900,14 @@ local function GetTrackItems(track_index)
                 name = reaper.GetTakeName(take) or ""
             end
             
-            table.insert(items, {
+            table.insert(items, add_take_source({
                 index = i,
                 track_index = track_index,
                 position = reaper.GetMediaItemInfo_Value(item, "D_POSITION"),
                 length = reaper.GetMediaItemInfo_Value(item, "D_LENGTH"),
                 name = name,
                 is_midi = is_midi
-            })
+            }, take))
         end
     end
     
@@ -6233,7 +6291,7 @@ local function dispatch_call(fname, args)
                                     take_name = reaper.GetTakeName(take) or ""
                                 end
                                 response.ok = true
-                                response.info = {
+                                response.info = add_take_source({
                                     position = reaper.GetMediaItemInfo_Value(item, "D_POSITION"),
                                     length = reaper.GetMediaItemInfo_Value(item, "D_LENGTH"),
                                     volume = reaper.GetMediaItemInfo_Value(item, "D_VOL"),
@@ -6243,7 +6301,7 @@ local function dispatch_call(fname, args)
                                     fade_out = reaper.GetMediaItemInfo_Value(item, "D_FADEOUTLEN"),
                                     is_midi = is_midi,
                                     take_name = take_name
-                                }
+                                }, take)
                             else
                                 response.error = track and ("Media item not found at index " .. tostring(args[2]))
                                     or ("Track not found at index " .. tostring(args[1]))
