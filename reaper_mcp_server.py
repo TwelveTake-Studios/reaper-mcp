@@ -2992,6 +2992,7 @@ async def get_track_items(track_index: int) -> dict:
 
     Returns:
         Object with list of items.
+        Audio takes add the source fields get_item_info describes.
     """
     return await reaper_call("GetTrackItems", track_index)
 
@@ -3003,6 +3004,9 @@ async def get_item_info(track_index: int, item_index: int) -> dict:
 
     Returns:
         Object with item properties (position, length, take info, etc.).
+        Audio takes also give source_file (the recorded file, before FX/volume/fades),
+        source_offset (file time at item start; plays back from there if reversed),
+        playrate, pitch, reversed, stretch_markers (count), source_offline.
     """
     return await reaper_call("GetItemInfo", track_index, item_index)
 
@@ -3820,7 +3824,7 @@ async def get_selected_items() -> dict:
     Get all selected media items.
 
     Returns:
-        Object with list of selected items.
+        Object with list of selected items, with get_item_info's source fields.
     """
     return await reaper_call("GetSelectedItems")
 

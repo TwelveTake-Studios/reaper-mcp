@@ -49,6 +49,7 @@ reaper = {
     TakeIsMIDI = function() return false end,
     GetTakeName = function(take) return take.name end,
     GetMediaItemInfo_Value = function() return 0 end,
+    GetMediaItemTake_Source = function() return nil end,
 }
 """
 
