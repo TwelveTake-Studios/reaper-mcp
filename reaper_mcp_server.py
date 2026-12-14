@@ -11,7 +11,7 @@ Author: TwelveTake Studios LLC
 License: MIT
 """
 
-__version__ = "1.14.0"
+__version__ = "1.14.1"
 
 import os
 import asyncio
@@ -118,7 +118,7 @@ BRIDGE_DIR = Path(os.getenv("REAPER_BRIDGE_DIR") or default_bridge_dir())
 BRIDGE_DIR_PROBLEM = bridge_dir_problem(BRIDGE_DIR)
 
 def min_bridge_version(platform: str = sys.platform) -> str:
-    return "1.14.0"
+    return "1.14.1"
 
 
 MIN_BRIDGE_VERSION = min_bridge_version()
@@ -1825,6 +1825,8 @@ async def add_mastering_chain() -> dict:
     3. ReaEQ (tonal shaping)
     4. ReaLimit (brickwall limiter)
 
+    They start at factory settings, not the user's default presets, and change little until set.
+
     Returns:
         Object with list of added FX indices.
     """
@@ -1832,7 +1834,9 @@ async def add_mastering_chain() -> dict:
     fx_chain = ["ReaEQ", "ReaComp", "ReaEQ", "ReaLimit"]
 
     for fx_name in fx_chain:
-        result = await reaper_call("TrackFX_AddByName", -1, fx_name, False, -1)
+        result = await reaper_call("TrackFX_AddByName", -1, fx_name, False, -1, True)
+        if not result.get("ok"):
+            return result
         results.append(result)
 
     return {
@@ -1849,7 +1853,7 @@ async def add_parallel_compression(track_index: int, blend_db: float = -6.0) -> 
     """
     Set up New York style parallel compression for a track.
 
-    Creates a new bus track with heavy compression, fed by a send from the source track.
+    Creates a new bus track with ReaComp at factory settings, fed by a send from the source track.
 
     Args:
         track_index: Source track index (0-based).
@@ -1870,7 +1874,7 @@ async def add_parallel_compression(track_index: int, blend_db: float = -6.0) -> 
         ("GetSetMediaTrackInfo_String", new_track_index, "P_NAME", "Parallel Comp Bus", True),
         ("CreateTrackSend", track_index, new_track_index),
         ("SetTrackSendUIVol", track_index, send_index, db_to_linear(blend_db), 0),
-        ("TrackFX_AddByName", new_track_index, "ReaComp", False, -1),
+        ("TrackFX_AddByName", new_track_index, "ReaComp", False, -1, True),
     )
     if not batch.get("ok"):
         return _bus_batch_failure(batch, new_track_index)
@@ -1927,7 +1931,7 @@ async def create_bus(name: str, source_track_indices: list[int]) -> dict:
 @mcp.tool(annotations=ToolAnnotations(destructiveHint=False))
 async def add_eq(track_index: int) -> dict:
     """
-    Add ReaEQ to a track.
+    Add ReaEQ to a track. It loads the user's default preset if REAPER has one saved.
 
     Returns:
         Object with fx_index.
@@ -1938,7 +1942,7 @@ async def add_eq(track_index: int) -> dict:
 @mcp.tool(annotations=ToolAnnotations(destructiveHint=False))
 async def add_compressor(track_index: int) -> dict:
     """
-    Add ReaComp to a track.
+    Add ReaComp to a track. It loads the user's default preset if REAPER has one saved.
 
     Returns:
         Object with fx_index.
@@ -1949,7 +1953,7 @@ async def add_compressor(track_index: int) -> dict:
 @mcp.tool(annotations=ToolAnnotations(destructiveHint=False))
 async def add_limiter(track_index: int) -> dict:
     """
-    Add ReaLimit (brickwall limiter) to a track.
+    Add ReaLimit (brickwall limiter) to a track. It loads the user's default preset if REAPER has one saved.
 
     Returns:
         Object with fx_index.
@@ -3440,6 +3444,7 @@ async def render_project(
         Object with render status, REAPER's computed output target(s), `processing`,
         `delay_seconds` waited, the file's `peak_dbfs`, `silent` (no signal at all), and
         `sound_starts_s` (seconds into the file, None if never); a `note` says what to try.
+        `missing_files` lists audio files REAPER could not find, when there are any.
     """
     if delay_seconds is not None and not (math.isfinite(delay_seconds) and delay_seconds >= 0):
         return {"ok": False, "error": f"delay_seconds must be 0 or more, got {delay_seconds!r}"}
@@ -3507,6 +3512,12 @@ async def render_project(
                 "again with delay_seconds to give them time to load; otherwise check for muted tracks or "
                 "a range with nothing in it."
             )
+        missing = result.get("missing_files")
+        if missing:
+            result["note"] = (
+                f"REAPER could not find {len(missing)} of the project's audio files (missing_files), so "
+                "items that use them are silent in the render."
+            )
     return result
 
 
@@ -3569,7 +3580,7 @@ async def measure_loudness(
     Returns:
         integrated_lufs, short_term_max_lufs, momentary_max_lufs, loudness_range_lu,
         sample_peak_dbfs, true_peak_dbtp, samples_over_0dbfs, duration; a note when a
-        figure is approximate or unavailable.
+        figure is approximate or unavailable; missing_files as in render_project.
     """
     return await reaper_call("MeasureLoudness", *_measure_args(track_index, item_index, start_time, end_time),
                              timeout=RENDER_TIMEOUT)

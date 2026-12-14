@@ -29,7 +29,8 @@ end
 master = new_track("MASTER")
 tracks = {new_track("Drums"), new_track("Bass")}
 function new_item(track, pos, len)
-    local it = {track = track, pos = pos, len = len, mute = 0, selected = false}
+    local it = {track = track, pos = pos, len = len, mute = 0, selected = false,
+                source = {file = "/rec/" .. track.name .. ".wav", rate = 48000}}
     table.insert(track.items, it)
     return it
 end
@@ -46,6 +47,8 @@ end
 
 local function render_stats(action)
     if fail_render then error("render blew up") end
+    offline_at_measure = 0
+    for _, it in ipairs(all_items()) do if it.source.rate <= 0 then offline_at_measure = offline_at_measure + 1 end end
     local snap = {action = action, ts = {ts[1], ts[2]}, selected = {}, muted = {}, track_count = #tracks, sends = {}}
     for i, t in ipairs(tracks) do if t.selected then snap.selected[#snap.selected + 1] = t.name end end
     for _, t in ipairs(tracks) do
@@ -116,6 +119,7 @@ reaper = {
         if path:find("twelvetake_mcp_analyzer.jsfx", 1, true) then
             return analyzer_installed and path:find("/Effects/TwelveTake/", 1, true) ~= nil
         end
+        if path:find("^/rec/") then return not path:find("gone", 1, true) end
         local f = io.open(path, "r")
         if f then f:close() return true end
         return false
@@ -129,6 +133,19 @@ reaper = {
     CountTrackMediaItems = function(t) return rawlen(t.items) end,
     CountMediaItems = function() return rawlen(all_items()) end,
     GetMediaItem = function(_, i) return all_items()[i + 1] end,
+    CountTakes = function() return 1 end,
+    GetTake = function(it) return it end,
+    GetActiveTake = function(it) return it end,
+    TakeIsMIDI = function() return false end,
+    GetMediaItemTake_Source = function(it) return it.source end,
+    GetMediaSourceFileName = function(source) return source.file end,
+    GetMediaSourceSampleRate = function(source) return source.rate end,
+    Main_OnCommand = function(cmd)
+        commands = (commands or "") .. cmd .. ";"
+        for _, it in ipairs(all_items()) do
+            it.source.rate = 48000
+        end
+    end,
     IsMediaItemSelected = function(it) return it.selected end,
     SetMediaItemSelected = function(it, s) it.selected = s end,
     SelectAllMediaItems = function(_, s)
@@ -508,3 +525,33 @@ def test_item_selection_is_never_touched(bridge, before):
     bridge("MeasureSpectrum", -1, -1, -1, -1)
     assert bridge.eval("select_all_calls") is None
     assert state(bridge)["item_sel"] == before["item_sel"]
+
+
+# Offline media
+
+@pytest.mark.parametrize("func", ["MeasureLoudness", "MeasureSpectrum"])
+@pytest.mark.parametrize("track", [-1, 1])
+def test_measuring_brings_offline_media_online_first(bridge, func, track):
+    bridge.run("for _, it in ipairs(items) do it.source.rate = 0 end")
+    out = bridge(func, track, -1, -1, -1)
+    assert out["ok"] is True, out
+    assert bridge.eval("commands") == "40101;"
+    assert bridge.eval("offline_at_measure") == 0
+    assert "missing_files" not in out
+
+
+def test_measuring_leaves_online_media_alone(bridge):
+    assert bridge("MeasureLoudness", -1, -1, -1, -1)["ok"] is True
+    assert bridge.eval("commands") is None
+
+
+@pytest.mark.parametrize("func", ["MeasureLoudness", "MeasureSpectrum"])
+def test_measuring_names_the_files_reaper_could_not_find(bridge, func):
+    bridge.run('items[1].source = {file = "/rec/gone.wav", rate = 0}')
+    assert bridge(func, -1, -1, -1, -1)["missing_files"] == ["/rec/gone.wav"]
+
+
+def test_a_refused_measurement_does_not_touch_the_media(bridge):
+    bridge.run("play_state = 1; items[1].source.rate = 0")
+    assert bridge("MeasureLoudness", -1, -1, -1, -1)["ok"] is False
+    assert bridge.eval("commands") is None

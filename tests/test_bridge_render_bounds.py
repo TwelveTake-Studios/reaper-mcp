@@ -43,6 +43,7 @@ reaper = {
     PreventUIRefresh = function() end,
     UpdateArrange = function() end,
     GetProjectLength = function() return project_length end,
+    CountMediaItems = function() return 0 end,
     GetSetProjectInfo_String = function(_, key, val, is_set)
         if key == "RENDER_TARGETS" then return true, target() end
         if string_settings[key] == nil then return false, "" end

@@ -4,7 +4,7 @@
 -- - All DSL (Domain Specific Language) functions for natural language control
 -- Profile selection is handled by the Python MCP server, not this bridge
 
-local BRIDGE_VERSION = "1.14.0"
+local BRIDGE_VERSION = "1.14.1"
 local BRIDGE_SOURCE = debug and debug.getinfo and debug.getinfo(1, "S").source or ""
 local BRIDGE_PATH = BRIDGE_SOURCE:sub(1, 1) == "@" and BRIDGE_SOURCE:sub(2) or ""
 local INSTANCE_SECTION = "TwelveTake_REAPER_MCP"
@@ -741,6 +741,59 @@ local function FindMarker(name)
     end
     
     return {ok = true, found = false}
+end
+
+-- Offline media
+
+local SET_ALL_MEDIA_ONLINE = 40101
+local MISSING_MEDIA_LIMIT = 20
+local FACTORY_PRESET = -2
+
+local function media_file(take)
+    if not take or reaper.TakeIsMIDI(take) then return nil end
+    local source = reaper.GetMediaItemTake_Source(take)
+    if not source then return nil end
+    local parent = reaper.GetMediaSourceParent and reaper.GetMediaSourceParent(source)
+    while parent do
+        source = parent
+        parent = reaper.GetMediaSourceParent(source)
+    end
+    local file = reaper.GetMediaSourceFileName(source, "")
+    if not file or file == "" then return nil end
+    return file, reaper.GetMediaSourceSampleRate(source) <= 0
+end
+
+local function missing_file(take)
+    local file = media_file(take)
+    local full_path = file and (file:find("^[/\\]") or file:find("^%a:[/\\]"))
+    if full_path and not reaper.file_exists(file) then return file end
+end
+
+local function bring_media_online()
+    for i = 0, reaper.CountMediaItems(0) - 1 do
+        local item = reaper.GetMediaItem(0, i)
+        for k = 0, reaper.CountTakes(item) - 1 do
+            local _, offline = media_file(reaper.GetTake(item, k))
+            if offline then
+                reaper.Main_OnCommand(SET_ALL_MEDIA_ONLINE, 0)
+                return
+            end
+        end
+    end
+end
+
+local function missing_media()
+    local files, seen = {}, {}
+    for i = 0, reaper.CountMediaItems(0) - 1 do
+        local take = reaper.GetActiveTake(reaper.GetMediaItem(0, i))
+        local file = media_file(take)
+        if file and not seen[file] then
+            seen[file] = true
+            if missing_file(take) then files[#files + 1] = file end
+            if #files == MISSING_MEDIA_LIMIT then break end
+        end
+    end
+    return #files > 0 and files or nil
 end
 
 -- Audio take source
@@ -2637,6 +2690,8 @@ local function RenderProject(path, start_t, end_t, tail, overwrite, skip_postpro
     -- pcall so the restore runs even when the render throws. Do NOT unwind with
     -- error(): the per-request handler flattens that into a generic "Bridge
     -- error" and this structured response is lost.
+    bring_media_online()
+    local missing_files = missing_media()
     local render_ok, render_err = pcall(reaper.Main_OnCommand, 42230, 0)
     restore_render_settings()
     if not render_ok then
@@ -2682,7 +2737,8 @@ local function RenderProject(path, start_t, end_t, tail, overwrite, skip_postpro
             .. " Ask for a .wav path, or set the project's render format to match."}
     end
 
-    local result = {ok = true, ret = true, output = path, targets = targets, processing = processing}
+    local result = {ok = true, ret = true, output = path, targets = targets, processing = processing,
+                    missing_files = missing_files}
     local peak = rendered_file_peak(path, sound_threshold)
     if peak then
         result.silent = peak.silent
@@ -2919,6 +2975,8 @@ local function measure_target(track_index, item_index, start_t, end_t, want_anal
     if play & 1 == 1 or play & 4 == 4 then
         return nil, {ok = false, error = "Stop playback first: measuring runs a render dry run of the project"}
     end
+    bring_media_online()
+    local missing_files = missing_media()
 
     local saved = {tracks = {}, muted = {}}
     for i = 0, reaper.CountTracks(0) - 1 do
@@ -3051,7 +3109,7 @@ local function measure_target(track_index, item_index, start_t, end_t, want_anal
         end
         return {
             target = item and "item" or (track == master and "master" or "track"),
-            stats = stats, analyzer = raw, gain = gain, note = note,
+            stats = stats, analyzer = raw, gain = gain, note = note, missing_files = missing_files,
         }
     end
 
@@ -3082,6 +3140,7 @@ local function MeasureLoudness(track_index, item_index, start_t, end_t)
         out.samples_over_0dbfs = m.analyzer.overs
     end
     out.note = m.note
+    out.missing_files = m.missing_files
     return out
 end
 
@@ -3115,6 +3174,7 @@ local function MeasureSpectrum(track_index, item_index, start_t, end_t)
     out.side_to_mid_db = round_to(stereo.side_to_mid_db, 1)
     out.balance_db = round_to(stereo.balance_db, 1)
     out.note = m.note or out.note
+    out.missing_files = m.missing_files
     return out
 end
 
@@ -3462,6 +3522,7 @@ local function FindSilence(track_index, item_index, threshold_db, min_length_s)
         targets[1] = {index = item_index, item = item}
     end
     local t0 = reaper.time_precise()
+    bring_media_online()
     local silences, skipped = as_array({}), as_array({})
     local scanned = 0
     for _, t in ipairs(targets) do
@@ -3474,6 +3535,8 @@ local function FindSilence(track_index, item_index, threshold_db, min_length_s)
         end
         local src = (not reason) and reaper.GetMediaItemTake_Source(take) or nil
         if not reason and not src then reason = "take has no source" end
+        local missing = (not reason) and missing_file(take) or nil
+        if missing then reason = "REAPER could not find " .. missing end
         local found = (not reason) and silence_in_item(t.item, take, src, threshold_db, min_length_s) or nil
         if not reason and not found then reason = "REAPER could not measure this source" end
         if reason then
@@ -5118,6 +5181,9 @@ local function dispatch_call(fname, args)
                             
                             if track then
                                 local fx_index = reaper.TrackFX_AddByName(track, args[2], args[3] or false, args[4] or -1)
+                                if args[5] and fx_index >= 0 then
+                                    reaper.TrackFX_SetPresetByIndex(track, fx_index, FACTORY_PRESET)
+                                end
                                 response.ok = true
                                 response.ret = fx_index
                             else

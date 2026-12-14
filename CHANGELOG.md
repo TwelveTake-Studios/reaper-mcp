@@ -5,6 +5,28 @@ All notable changes to TwelveTake REAPER MCP are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.14.1] - 2026-12-14
+
+**This release needs the 1.14.1 bridge. After you update, run
+`uvx twelvetake-reaper-mcp@1.14.1 --install-bridge`, or `twelvetake-reaper-mcp --install-bridge` if
+you installed with pip.** If REAPER is running the 1.7.8 bridge or later, you do not have to do
+anything in REAPER. If you installed the bridge with ReaPack, synchronize your packages instead.
+Until the bridge is updated, every tool answers with what to do.
+
+### Fixed
+- **Silent renders and empty measurements.** By default, REAPER takes audio files offline when you
+  switch to another program. `render_project` and `render_region` could then write a silent file and
+  report success, `measure_loudness` and `measure_spectrum` could return no levels, and
+  `find_silence` could skip every item. These tools now bring the project's audio files back online
+  first, as REAPER does when you press Play.
+- **Missing audio files are now reported.** When REAPER cannot find an audio file that the project
+  uses, renders and measurements list it in `missing_files`. Before, its items were silent with no
+  explanation.
+- **Saved default presets no longer change the mastering chain.** If you had saved a default preset
+  for ReaEQ, ReaComp or ReaLimit, `add_mastering_chain` and `add_parallel_compression` loaded it.
+  Both now start each plugin at its factory settings. `add_eq`, `add_compressor` and `add_limiter`
+  still load your default preset.
+
 ## [1.14.0] - 2026-12-13
 
 **This release needs the 1.14.0 bridge. After you update, run

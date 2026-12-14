@@ -18,7 +18,7 @@ measured = {}
 past_end = 0
 
 function add_source(name, len, loud, hz)
-    sources[name] = {len = len, loud = loud, hz = hz or 48000}
+    sources[name] = {len = len, loud = loud, hz = hz or 48000, file = "/rec/" .. name .. ".wav"}
 end
 
 function add_track()
@@ -66,6 +66,25 @@ reaper = {
     CountTrackMediaItems = function(t) return #t.items end,
     GetTrackMediaItem = function(t, i) return t.items[i + 1] end,
     GetActiveTake = function(item) return item.active end,
+    CountMediaItems = function()
+        local n = 0
+        for _, t in ipairs(tracks) do n = n + #t.items end
+        return n
+    end,
+    GetMediaItem = function(_, i)
+        for _, t in ipairs(tracks) do
+            if i < #t.items then return t.items[i + 1] end
+            i = i - #t.items
+        end
+    end,
+    CountTakes = function(item) return #item.takes end,
+    file_exists = function(path) return path ~= gone end,
+    GetTake = function(item, k) return item.takes[k + 1] end,
+    GetMediaSourceFileName = function(s) return s.file end,
+    Main_OnCommand = function(cmd)
+        commands = (commands or "") .. cmd .. ";"
+        for _, s in pairs(sources) do if s.was then s.hz, s.len = s.was.hz, s.was.len end end
+    end,
     TakeIsMIDI = function(take) return take.midi end,
     GetMediaItemTake_Source = function(take) return take.src end,
     GetMediaItemInfo_Value = function(item, key) return item.values[key] or 0 end,
@@ -286,3 +305,21 @@ def test_find_silence_refuses_without_measuring(bridge, args, error):
     assert out["ok"] is False
     assert out["error"] == error
     assert len(bridge.g.measured) == 0
+
+
+# Offline media
+
+def test_offline_media_is_brought_online_before_the_scan(bridge):
+    expected = ranges(bridge("FindSilence", 0, -1, -40, 0.5))
+    bridge.lua.execute("local s = sources.blocks; s.was = {hz = s.hz, len = s.len}; s.hz, s.len = 0, 0")
+    out = bridge("FindSilence", 0, -1, -40, 0.5)
+    assert bridge.g.commands == "40101;"
+    assert ranges(out) == expected
+    assert out["skipped"] == []
+
+
+def test_a_missing_file_is_named_not_called_silent(bridge):
+    bridge.lua.execute('gone = "/rec/blocks.wav"; sources.blocks.loud = {}')
+    out = bridge("FindSilence", 0, -1, -40, 0.5)
+    assert out["items_scanned"] == 0
+    assert out["skipped"] == [{"item_index": 0, "reason": "REAPER could not find /rec/blocks.wav"}]

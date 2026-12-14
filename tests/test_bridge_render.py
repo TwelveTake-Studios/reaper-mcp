@@ -60,7 +60,9 @@ def render_block(bridge_src):
     m = re.search(r"local function first_sound_s\(.*?\nend\n.*?-- Render the master mix.*?\nend\n",
                   bridge_src, re.S)
     assert m, "could not locate RenderProject — did it move or get renamed?"
-    return m.group(0)
+    media = re.search(r"-- Offline media\n.*?(?=\n-- Audio take source)", bridge_src, re.S)
+    assert media, "could not locate the offline media block"
+    return media.group(0) + "\n" + m.group(0)
 
 
 @pytest.fixture
@@ -110,6 +112,8 @@ end
 initial = all_settings()
 render_ran = false
 during_render = nil
+media = {{}}
+commands = {{}}
 local function render_action() {action_lua} end
 reaper = {{
     GetSetProjectInfo_String = function(_, key, val, is_set)
@@ -124,8 +128,29 @@ reaper = {{
         return numeric_settings[key]
     end,
     GetProjectLength = function(_) return 60 end,
+    CountMediaItems = function() return #media end,
+    GetMediaItem = function(_, i) return media[i + 1] end,
+    CountTakes = function(it) return #it.takes end,
+    GetTake = function(it, k) return it.takes[k + 1] end,
+    GetActiveTake = function(it) return it.takes[1] end,
+    TakeIsMIDI = function(take) return take.midi == true end,
+    GetMediaItemTake_Source = function(take) return take.source end,
+    GetMediaSourceParent = function(source) return source.parent end,
+    GetMediaSourceFileName = function(source) return source.file or "" end,
+    GetMediaSourceSampleRate = function(source) return source.rate or 0 end,
+    file_exists = function(file) return not file:find("gone", 1, true) end,
     Main_OnCommand = function(cmd, _)
+        commands[#commands + 1] = cmd
+        if cmd == 40101 then
+            for _, it in ipairs(media) do for _, take in ipairs(it.takes) do
+                local source = take.source.parent or take.source
+                if source.file then source.rate = 48000 end
+            end end
+            return
+        end
         render_ran = true
+        rates_at_render = {{}}
+        for i, it in ipairs(media) do rates_at_render[i] = (it.takes[1].source.parent or it.takes[1].source).rate or 0 end
         during_render = all_settings()
         during_render.cmd = cmd
         render_action()
@@ -143,7 +168,8 @@ def render_call(encoder_block, render_block):
             f"{setup_lua}\n{encoder_block}\n{render_block}\n{prelude}\n"
             f"local response = {call}\n"
             "return encode_json({response = response, settings = all_settings(),"
-            " initial = initial, during_render = during_render, render_ran = render_ran})"
+            " initial = initial, during_render = during_render, render_ran = render_ran,"
+            " commands = commands, rates_at_render = rates_at_render})"
         )
         return json.loads(lua.execute(source))
     return _run
@@ -784,3 +810,62 @@ def test_dispatch_non_string_path_is_rejected(dispatch_render):
     assert out["ok"] is False
     assert out["error"] == "RenderProject requires output_path (string)"
     assert "n" not in out
+
+
+# Offline media
+
+OFFLINE = '{takes = {{source = {file = "/rec/kick.wav", rate = 0}}}}'
+ONLINE = '{takes = {{source = {file = "/rec/bass.wav", rate = 44100}}}}'
+GONE = '{takes = {{source = {file = "/rec/gone.wav", rate = 0}}}}'
+MIDI = '{takes = {{midi = true, source = {}}}}'
+GENERATED = '{takes = {{source = {file = "", rate = 0}}}}'
+REVERSED_OFFLINE = '{takes = {{source = {file = "", rate = 0, parent = {file = "/rec/kick.wav", rate = 0}}}}}'
+OFFLINE_SECOND_TAKE = ('{takes = {{source = {file = "/rec/a.wav", rate = 44100}},'
+                       ' {source = {file = "/rec/b.wav", rate = 0}}}}')
+
+
+def render_with_media(render_call, lua_tmp, *items):
+    target = (lua_tmp / "mix.wav").as_posix()
+    return render_call(
+        stub_render_reaper(action_lua=make_file_action(target)) + "\nmedia = {" + ", ".join(items) + "}",
+        f'RenderProject("{target}", -1, -1, 0, nil)',
+    )
+
+
+@pytest.mark.parametrize("item", [OFFLINE, REVERSED_OFFLINE, OFFLINE_SECOND_TAKE])
+def test_render_brings_offline_media_online_first(render_call, lua_tmp, item):
+    out = render_with_media(render_call, lua_tmp, ONLINE, item)
+    assert out["commands"] == [40101, 42230]
+    assert all(rate > 0 for rate in out["rates_at_render"])
+    assert "missing_files" not in out["response"]
+
+
+@pytest.mark.parametrize("items", [(), (ONLINE,), (MIDI,), (GENERATED,), (ONLINE, MIDI, GENERATED)])
+def test_render_leaves_media_alone_when_nothing_is_offline(render_call, lua_tmp, items):
+    assert render_with_media(render_call, lua_tmp, *items)["commands"] == [42230]
+
+
+def test_render_names_the_files_reaper_could_not_find_once_each(render_call, lua_tmp):
+    out = render_with_media(render_call, lua_tmp, ONLINE, GONE, GONE, OFFLINE)
+    assert out["response"]["ok"] is True
+    assert out["response"]["missing_files"] == ["/rec/gone.wav"]
+
+
+@pytest.mark.parametrize("name, listed", [
+    ("C:/rec/gone.wav", True), ("C:\\\\rec\\\\gone.wav", True), ("\\\\\\\\nas\\\\gone.wav", True),
+    ("gone.wav", False), ("rec/gone.wav", False),
+])
+def test_only_full_paths_are_called_missing(render_call, lua_tmp, name, listed):
+    out = render_with_media(render_call, lua_tmp, '{takes = {{source = {file = "' + name + '", rate = 48000}}}}')
+    assert ("missing_files" in out["response"]) is listed
+
+
+def test_a_refused_render_does_not_touch_the_media(render_call, lua_tmp):
+    target = lua_tmp / "mix.wav"
+    target.write_bytes(b"RIFF")
+    out = render_call(
+        stub_render_reaper() + "\nmedia = {" + OFFLINE + "}",
+        f'RenderProject("{target.as_posix()}", -1, -1, 0, nil)',
+    )
+    assert out["response"]["ok"] is False
+    assert "commands" not in out or not out["commands"]

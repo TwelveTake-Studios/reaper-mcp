@@ -684,6 +684,14 @@ def test_a_render_with_sound_from_the_first_sample_carries_no_note(render_bridge
     assert "note" not in out
 
 
+@pytest.mark.parametrize("silent", [True, False])
+def test_render_says_which_files_reaper_could_not_find(render_bridge, silent):
+    render_bridge(render={"ok": True, "ret": True, "silent": silent, "missing_files": ["/a.wav", "/b.wav"]})
+    out = run(srv.render_project("/tmp/x.wav"))
+    assert out["missing_files"] == ["/a.wav", "/b.wav"]
+    assert "could not find 2" in out["note"]
+
+
 def test_the_sound_threshold_is_passed_to_the_bridge(render_bridge):
     bridge = render_bridge()
     run(srv.render_project("C:/tmp/out.wav", delay_seconds=0, sound_threshold_db=-45.5))
@@ -915,6 +923,32 @@ def test_add_parallel_compression_names_the_bus_with_correct_arity(reaper):
     renames = [c for c in reaper.calls if c[0] == "GetSetMediaTrackInfo_String"]
     assert renames, "add_parallel_compression never attempted to name the bus"
     assert renames[0] == ("GetSetMediaTrackInfo_String", [3, "P_NAME", "Parallel Comp Bus", True])
+
+
+def test_the_mastering_chain_starts_every_plugin_at_factory_settings(reaper):
+    reaper.response = {"ok": True, "ret": 0}
+    out = run(srv.add_mastering_chain())
+    assert out["ok"] is True
+    assert [c for c in reaper.calls if c[0] == "TrackFX_AddByName"] == [
+        ("TrackFX_AddByName", [-1, name, False, -1, True]) for name in ("ReaEQ", "ReaComp", "ReaEQ", "ReaLimit")]
+
+
+def test_the_mastering_chain_reports_a_bridge_failure(reaper):
+    reaper.response = {"ok": False, "error": "REAPER is not running"}
+    assert run(srv.add_mastering_chain()) == {"ok": False, "error": "REAPER is not running"}
+
+
+def test_parallel_compression_starts_the_compressor_at_factory_settings(reaper):
+    reaper.response = {"ok": True, "ret": 3}
+    run(srv.add_parallel_compression(0))
+    assert ("TrackFX_AddByName", [3, "ReaComp", False, -1, True]) in reaper.calls
+
+
+@pytest.mark.parametrize("tool, name", [(srv.add_eq, "ReaEQ"), (srv.add_compressor, "ReaComp"),
+                                        (srv.add_limiter, "ReaLimit")])
+def test_the_single_plugin_tools_keep_the_users_default_preset(reaper, tool, name):
+    run(tool(0))
+    assert reaper.last == ("TrackFX_AddByName", [0, name, False, -1])
 
 
 def test_create_bus_reports_a_failed_rename_instead_of_claiming_success(monkeypatch, batch_through):
