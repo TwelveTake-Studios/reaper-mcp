@@ -17,7 +17,13 @@ at_exit = {}
 clock = 1000
 FADER_0DB = 716.21785031261
 
-local function new_track(name) return {name = name, envs = {}, selected = false, seed = 0.5} end
+local function new_track(name)
+    return {name = name, envs = {}, selected = false, seed = 0.5, D_VOL = 0.5, D_PAN = 0.5, D_WIDTH = 0.5}
+end
+local MOVED = {["Volume"] = {"D_VOL", 1}, ["Pan"] = {"D_PAN", 0}, ["Width"] = {"D_WIDTH", 1}}
+moves_controls = true
+refuses = nil
+touched = nil
 tracks = {new_track("Drums"), new_track("Fresh")}
 master = new_track("MASTER")
 actions_run = {}
@@ -106,16 +112,22 @@ reaper = {
     GetSelectedTrack2 = function(_, i) return selected_tracks()[i + 1] end,
     SetTrackSelected = function(t, sel) t.selected = sel end,
     ValidatePtr2 = function() return true end,
+    GetLastTouchedTrack = function() return touched end,
     Main_OnCommand = function(cmd)
+        if cmd == 40914 then touched = selected_tracks()[1] return end
         actions_run[#actions_run + 1] = cmd
         local spec = ENVELOPE_ACTIONS[cmd]
-        for _, t in ipairs(selected_tracks()) do
-            if spec and not t.envs[spec[1]] then
+        local follows_touch = cmd == 41870 or cmd == 41869
+        for _, t in ipairs(follows_touch and {touched} or selected_tracks()) do
+            local moved = spec and MOVED[spec[1]]
+            if moved and moves_controls then t[moved[1]] = moved[2] end
+            if spec and spec[1] ~= refuses and not t.envs[spec[1]] then
                 local env = add_env(t, spec[1], spec[2], spec[3])
                 env.points[1] = {time = 0, value = t.seed, shape = 0}
             end
         end
     end,
+    GetMediaTrackInfo_Value = function(t, key) return t[key] end,
     DeleteEnvelopePointRange = function(env, from, to)
         local kept = {}
         for _, p in ipairs(env.points) do
@@ -311,6 +323,54 @@ def test_a_first_point_at_the_seed_time_replaces_the_seed(bridge):
     out = run(srv.add_envelope_point(1, "Volume", 0.0, value_db=0.0))
     assert out["ok"] is True, out
     assert bridge.points(1, "Volume") == [(0.0, pytest.approx(716.21785031261))]
+
+
+@pytest.mark.parametrize("name, kwargs", [("Volume", {"value_db": -12.0}), ("Pan", {"value": 0.0}), ("Width", {"value": 1.0})])
+def test_creating_an_envelope_says_what_reaper_moved_off_the_track(bridge, name, kwargs):
+    out = run(srv.add_envelope_point(1, name, 2.0, **kwargs))
+    assert out["moved_from_track"] == {"control": name.lower(), "value": f"{name}=0.5000"}
+    assert "point at 0:00 now holds it" in out["note"]
+
+
+def test_a_first_point_at_zero_says_the_tracks_level_is_gone(bridge):
+    out = run(srv.add_envelope_point(1, "Volume", 0.0, value_db=0.0))
+    assert out["moved_from_track"] == {"control": "volume", "value": "Volume=0.5000"}
+    assert "no longer applies" in out["note"]
+
+
+def test_nothing_is_reported_when_reaper_leaves_the_track_control_alone(bridge):
+    bridge.lua.globals().moves_controls = False
+    out = run(srv.add_envelope_point(1, "Volume", 2.0, value_db=0.0))
+    assert out["envelope_created"] is True
+    assert "moved_from_track" not in out and "note" not in out
+
+
+@pytest.mark.parametrize("name", ["Volume (Pre-FX)", "Pan (Pre-FX)", "Trim Volume", "Mute"])
+def test_envelopes_that_do_not_take_a_track_control_report_no_move(bridge, name):
+    kwargs = {"value_db": 0.0} if "Volume" in name else {"value": 0.0}
+    out = run(srv.add_envelope_point(1, name, 2.0, **kwargs))
+    assert out["envelope_created"] is True
+    assert "moved_from_track" not in out and "note" not in out
+
+
+@pytest.mark.parametrize("name", ["Width", "Width (Pre-FX)"])
+def test_a_width_envelope_goes_on_the_requested_track(bridge, name):
+    lua = bridge.lua.globals()
+    lua.touched = lua.tracks[1]
+    lua.tracks[1].selected = True
+    assert run(srv.add_envelope_point(1, name, 2.0, value=1.0))["ok"] is True
+    assert bridge.has_envelope(1, name)
+    assert not bridge.has_envelope(0, name)
+    assert lua.touched.name == "Drums"
+    assert (lua.tracks[1].selected, lua.tracks[2].selected) == (True, False)
+
+
+def test_an_envelope_reaper_will_not_create_says_why(bridge):
+    bridge.lua.globals().refuses = "Width"
+    out = run(srv.add_envelope_point(1, "Width", 2.0, value=1.0))
+    assert out["ok"] is False
+    assert "Stereo pan" in out["error"]
+    assert "add_envelope_point creates it" not in out["error"]
 
 
 def test_creating_an_envelope_puts_the_track_selection_back(bridge):

@@ -57,7 +57,7 @@ def decoder_block(bridge_src):
 
 @pytest.fixture(scope="module")
 def render_block(bridge_src):
-    m = re.search(r"local function first_sound_s\(.*?\nend\n.*?-- Render the master mix.*?\nend\n",
+    m = re.search(r"-- Render speed\n.*?local function first_sound_s\(.*?\nend\n.*?-- Render the master mix.*?\nend\n",
                   bridge_src, re.S)
     assert m, "could not locate RenderProject — did it move or get renamed?"
     media = re.search(r"-- Offline media\n.*?(?=\n-- Audio take source)", bridge_src, re.S)
@@ -191,6 +191,22 @@ def test_render_success_shape_unchanged(render_call, lua_tmp):
                                "processing": {"fade_out_s": 3.5}}
     assert out["render_ran"] is True
     assert out["during_render"]["cmd"] == 42230
+
+
+@pytest.mark.parametrize("setting, reported", [
+    ("0", None), ("1", "offline, limited"), ("2", "online, real time"), ("3", None), ("4", "offline, limited"),
+    ("", None),
+])
+def test_render_reports_a_speed_setting_that_slows_it(render_call, lua_tmp, setting, reported):
+    target = (lua_tmp / "mix.wav").as_posix()
+    out = render_call(
+        stub_render_reaper(action_lua=make_file_action(target)),
+        f'RenderProject("{target}", -1, -1, 0, nil)',
+        prelude="reaper.get_config_var_string = function(name)\n"
+                f"    return name == 'projrenderlimit' and {'false' if setting == '' else 'true'}, '{setting}'\nend",
+    )
+    assert out["response"]["ok"] is True
+    assert out["response"].get("render_speed") == reported
 
 
 def test_render_to_non_wav_does_not_claim_a_file_it_never_wrote(render_call, lua_tmp):

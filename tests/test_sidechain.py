@@ -24,7 +24,7 @@ def project(monkeypatch, batch_through):
         if func == "GetMediaTrackInfo_Value":
             return {"ok": True, "ret": state["nchan"]}
         if func == "CreateTrackSend":
-            return {"ok": True, "ret": state["sends"]}
+            return {"ok": True, "ret": state.get("created_at", state["sends"])}
         return {"ok": True}
 
     monkeypatch.setattr(srv, "reaper_call", call)
@@ -42,7 +42,7 @@ def test_send_widens_a_stereo_destination_before_routing_to_3_4(project):
     funcs = [f for f, _ in project["calls"]]
     assert sent(project, "SetMediaTrackInfo_Value") == [[1, "I_NCHAN", 4]]
     assert funcs.index("SetMediaTrackInfo_Value") < funcs.index("CreateTrackSend")
-    assert sent(project, "SetTrackSendInfo_Value") == [[0, 0, 0, "I_DSTCHAN", 2]]
+    assert sent(project, "CreateTrackSend") == [[0, 1, {"I_DSTCHAN": 2, "D_VOL": 1.0}]]
 
 
 def test_send_leaves_a_wider_destination_alone(project):
@@ -51,11 +51,29 @@ def test_send_leaves_a_wider_destination_alone(project):
     assert sent(project, "SetMediaTrackInfo_Value") == []
 
 
-def test_send_reports_the_index_it_created_when_widening(project):
-    project["sends"] = 3
-    result = run(srv.setup_sidechain_send(0, 1))
+@pytest.mark.parametrize("nchan", [2, 6])
+def test_send_reports_the_index_reaper_gave_it(project, monkeypatch, nchan):
+    project["sends"] = 4
+    project["nchan"] = nchan
+    project["created_at"] = 0
+    result = run(srv.setup_sidechain_compression(0, 1, 2, -3.0))
     assert result["ok"] is True
-    assert result["send_index"] == 3
+    assert result["send_index"] == 0
+
+
+def test_a_missing_source_is_refused_before_the_destination_changes(project, monkeypatch):
+    inner = srv.reaper_call
+
+    async def call(func, *args, timeout=None):
+        if func == "GetTrackNumSends":
+            return {"ok": False, "error": "Track not found"}
+        return await inner(func, *args)
+
+    monkeypatch.setattr(srv, "reaper_call", call)
+    assert run(srv.setup_sidechain_send(9, 1)) == {"ok": False, "error": "Track not found"}
+    assert run(srv.add_parallel_compression(9))["ok"] is False
+    assert sent(project, "SetMediaTrackInfo_Value") == []
+    assert sent(project, "InsertTrackAtIndex") == []
 
 
 def test_missing_destination_is_refused_before_anything_is_created(project, monkeypatch):

@@ -11,7 +11,7 @@ Author: TwelveTake Studios LLC
 License: MIT
 """
 
-__version__ = "1.14.1"
+__version__ = "1.14.2"
 
 import os
 import asyncio
@@ -118,7 +118,7 @@ BRIDGE_DIR = Path(os.getenv("REAPER_BRIDGE_DIR") or default_bridge_dir())
 BRIDGE_DIR_PROBLEM = bridge_dir_problem(BRIDGE_DIR)
 
 def min_bridge_version(platform: str = sys.platform) -> str:
-    return "1.14.1"
+    return "1.14.2"
 
 
 MIN_BRIDGE_VERSION = min_bridge_version()
@@ -147,6 +147,12 @@ except ValueError:
     FX_LOAD_TIMEOUT = 60.0
 
 RENDER_DELAY_START = 16 << 16
+SLOW_RENDER_NOTE = (
+    "The project's render speed is set to {speed}, which makes renders slower. For the fastest renders, "
+    "choose 'Offline render, full speed' in REAPER's Render window (File > Render). A project that sends "
+    "audio through hardware needs 'Online render'."
+)
+FX_OVERSAMPLING_MAX = 4
 
 
 # Access settings
@@ -235,6 +241,9 @@ CONVENTIONS (apply to every tool unless its own description says otherwise):
   for beats and dropping selected/muted roughly halves it), or return_notes=False on a
   write you are not reading back. An unrecognized field name is reported in
   `fields_ignored` and changes nothing.
+- Markers and regions name a song's sections, with their times, in get_project_summary. Use them
+  to mix and master by section (a louder chorus, a drier verse, automation that lands on the
+  change). If a song has none, suggest marking its sections, or offer to add the markers.
 - Every tool call that edits the project is ONE step in REAPER's undo history, labeled
   "MCP: <tool name>", so undo() reverses one tool call at a time; get_undo_state shows
   whether the next step is yours or the user's. Play, stop, pause, record and repeat,
@@ -840,8 +849,8 @@ async def track_fx_get_list(track_index: int) -> dict:
 
     Returns:
         Object with 'fx' array, one entry per FX with index, name, enabled and offline,
-        plus fx_count. 'enabled' is False when the FX is bypassed. Normal FX chain only,
-        not input/record FX or master monitoring FX.
+        plus fx_count. 'enabled' is False when the FX is bypassed, and 'oversampling' is
+        its level when on. Normal FX chain only, not input/record FX or master monitoring FX.
     """
     return await reaper_call("GetTrackFXList", track_index)
 
@@ -1117,6 +1126,21 @@ async def track_fx_set_enabled(track_index: int, fx_index: int, enabled: bool) -
         enabled: True to enable, False to bypass.
     """
     return await reaper_call("TrackFX_SetEnabled", track_index, fx_index, enabled)
+
+
+@mcp.tool(annotations=ToolAnnotations(destructiveHint=False, idempotentHint=True))
+async def track_fx_set_oversampling(track_index: int, fx_index: int, level: int) -> dict:
+    """
+    Set an FX plugin's oversampling. It reduces aliasing, and helps a limiter hold true peaks
+    near its ceiling.
+
+    Args:
+        level: 0 = off, 1 = about 96 kHz, 2 = 192 kHz, 3 = 384 kHz, 4 = 768 kHz. Each step uses
+            more CPU. During playback, it takes effect at the next stop and start.
+    """
+    if not 0 <= level <= FX_OVERSAMPLING_MAX:
+        return {"ok": False, "error": f"level must be 0 to {FX_OVERSAMPLING_MAX} (got {level})"}
+    return await reaper_call("SetFXOversampling", track_index, fx_index, level)
 
 
 @mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))
@@ -1489,9 +1513,19 @@ async def create_send(src_track: int, dest_track: int) -> dict:
         dest_track: Destination track index (0-based).
 
     Returns:
-        Object with send_index.
+        Object with send_index. REAPER numbers a track's sends in the order of their
+        destination tracks, so a new send can renumber the track's other sends.
     """
     return await reaper_call("CreateTrackSend", src_track, dest_track)
+
+
+def _no_send(track_index: int, send_index: int) -> str:
+    return f"Track {track_index} has no send with index {send_index}"
+
+
+async def _set_send(track_index: int, send_index: int, key: str, value: float) -> dict:
+    return _explain_failure(await reaper_call("SetTrackSendInfo_Value", track_index, 0, send_index, key, value),
+                            _no_send(track_index, send_index))
 
 
 @mcp.tool(annotations=ToolAnnotations(destructiveHint=True))
@@ -1504,7 +1538,7 @@ async def delete_send(track_index: int, send_index: int) -> dict:
         send_index: Send index (0-based) to delete.
     """
     return _explain_failure(await reaper_call("RemoveTrackSend", track_index, 0, send_index),
-                            f"Track {track_index} has no send with index {send_index}")
+                            _no_send(track_index, send_index))
 
 
 @mcp.tool(annotations=ToolAnnotations(destructiveHint=False))
@@ -1516,7 +1550,7 @@ async def set_send_volume(track_index: int, send_index: int, volume_db: float) -
         track_index: Source track index (0-based).
         volume_db: Send volume in dB.
     """
-    return await reaper_call("SetTrackSendUIVol", track_index, send_index, db_to_linear(volume_db), 0)
+    return await _set_send(track_index, send_index, "D_VOL", db_to_linear(volume_db))
 
 
 @mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))
@@ -1539,7 +1573,7 @@ async def set_send_dest_channels(track_index: int, send_index: int, dest_chan: i
                    For sidechain compression, use 2 to route to channels 3-4.
 
     """
-    return await reaper_call("SetTrackSendInfo_Value", track_index, 0, send_index, "I_DSTCHAN", dest_chan)
+    return await _set_send(track_index, send_index, "I_DSTCHAN", dest_chan)
 
 
 @mcp.tool(annotations=ToolAnnotations(destructiveHint=False))
@@ -1552,7 +1586,7 @@ async def set_send_source_channels(track_index: int, send_index: int, src_chan: 
         src_chan: Source channel (-1=none, 0=stereo 1-2, 1024+n=mono from channel n).
 
     """
-    return await reaper_call("SetTrackSendInfo_Value", track_index, 0, send_index, "I_SRCCHAN", src_chan)
+    return await _set_send(track_index, send_index, "I_SRCCHAN", src_chan)
 
 
 def _bus_batch_failure(batch: dict, bus_track_index: int) -> dict:
@@ -1569,11 +1603,11 @@ def _bus_batch_failure(batch: dict, bus_track_index: int) -> dict:
     }
 
 
-async def _next_send_index(track_index: int) -> dict:
-    count = await reaper_call("GetTrackNumSends", track_index, 0)
-    if not count.get("ok"):
-        return {"ok": False, "error": count.get("error", "Track not found")}
-    return {"ok": True, "send_index": count.get("ret", 0)}
+async def _source_problem(track_index: int) -> Optional[dict]:
+    sends = await reaper_call("GetTrackNumSends", track_index, 0)
+    if sends.get("ok"):
+        return None
+    return {"ok": False, "error": sends.get("error", "Track not found")}
 
 
 REACOMP_DETECTOR_PARAM = 8
@@ -1582,10 +1616,9 @@ REACOMP_DETECTOR_AUX = 2 / 1084
 
 
 async def _create_sidechain_send(src: int, dest: int, volume_db: float, *more_calls) -> dict:
-    nxt = await _next_send_index(src)
-    if not nxt.get("ok"):
-        return nxt
-    send_index = nxt["send_index"]
+    problem = await _source_problem(src)
+    if problem:
+        return problem
     nchan = await reaper_call("GetMediaTrackInfo_Value", dest, "I_NCHAN")
     if not nchan.get("ok"):
         return {"ok": False, "error": nchan.get("error", "Destination track not found")}
@@ -1594,18 +1627,13 @@ async def _create_sidechain_send(src: int, dest: int, volume_db: float, *more_ca
         widen = [("SetMediaTrackInfo_Value", dest, "I_NCHAN", 4)]
     batch = await reaper_batch(
         *widen,
-        ("CreateTrackSend", src, dest),
-        ("SetTrackSendInfo_Value", src, 0, send_index, "I_DSTCHAN", 2),
-        ("SetTrackSendUIVol", src, send_index, db_to_linear(volume_db), 0),
+        ("CreateTrackSend", src, dest, {"I_DSTCHAN": 2, "D_VOL": db_to_linear(volume_db)}),
         *more_calls,
     )
     if not batch.get("ok"):
         return {"ok": False, "error": batch.get("error", "unknown error"),
                 "failed_at": batch.get("failed_at")}
-    created = batch["results"][len(widen)].get("ret")
-    if created != send_index:
-        return {"ok": False, "error": f"Send was created at index {created}, expected {send_index}"}
-    return {"ok": True, "send_index": send_index}
+    return {"ok": True, "send_index": batch["results"][len(widen)].get("ret")}
 
 
 @mcp.tool(annotations=ToolAnnotations(destructiveHint=False))
@@ -1844,7 +1872,9 @@ async def add_mastering_chain() -> dict:
         "track": "master",
         "added_fx": results,
         "chain": fx_chain,
-        "note": "Adjust parameters as needed. ReaLimit ceiling should be set to -0.3dB for streaming."
+        "note": "Adjust parameters as needed. ReaLimit ceiling should be set to -0.3dB for streaming. "
+                "Without oversampling, true peaks can pass ReaLimit's ceiling by more than 1 dB; "
+                "track_fx_set_oversampling on ReaLimit brings them down."
     }
 
 
@@ -1864,16 +1894,14 @@ async def add_parallel_compression(track_index: int, blend_db: float = -6.0) -> 
     """
     count_result = await reaper_call("CountTracks", 0)
     new_track_index = count_result.get("ret", 0)
-    nxt = await _next_send_index(track_index)
-    if not nxt.get("ok"):
-        return nxt
-    send_index = nxt["send_index"]
+    problem = await _source_problem(track_index)
+    if problem:
+        return problem
 
     batch = await reaper_batch(
         ("InsertTrackAtIndex", new_track_index, True),
         ("GetSetMediaTrackInfo_String", new_track_index, "P_NAME", "Parallel Comp Bus", True),
-        ("CreateTrackSend", track_index, new_track_index),
-        ("SetTrackSendUIVol", track_index, send_index, db_to_linear(blend_db), 0),
+        ("CreateTrackSend", track_index, new_track_index, {"D_VOL": db_to_linear(blend_db)}),
         ("TrackFX_AddByName", new_track_index, "ReaComp", False, -1, True),
     )
     if not batch.get("ok"):
@@ -1885,20 +1913,22 @@ async def add_parallel_compression(track_index: int, blend_db: float = -6.0) -> 
         "source_track": track_index,
         "bus_track_index": new_track_index,
         "send_index": results[2].get("ret"),
-        "compressor_fx_index": results[4].get("ret"),
+        "compressor_fx_index": results[3].get("ret"),
         "blend_db": blend_db,
         "note": "Configure compressor for heavy compression. Adjust send level to taste."
     }
 
 
 @mcp.tool(annotations=ToolAnnotations(destructiveHint=False))
-async def create_bus(name: str, source_track_indices: list[int]) -> dict:
+async def create_bus(name: str, source_track_indices: list[int], keep_direct: bool = False) -> dict:
     """
-    Create a submix/stem bus and route specified tracks to it.
+    Create a submix/stem bus and route specified tracks to it. Each source's master/parent send is
+    turned off, so it plays only through the bus.
 
     Args:
         name: Name for the bus track.
         source_track_indices: List of track indices to route to this bus.
+        keep_direct: True leaves the sources' master/parent sends as they are, for a parallel bus.
 
     Returns:
         Object with bus_track_index and routing info.
@@ -1910,6 +1940,8 @@ async def create_bus(name: str, source_track_indices: list[int]) -> dict:
         ("InsertTrackAtIndex", new_track_index, True),
         ("GetSetMediaTrackInfo_String", new_track_index, "P_NAME", name, True),
         *[("CreateTrackSend", src_idx, new_track_index) for src_idx in source_track_indices],
+        *[("SetMediaTrackInfo_Value", src_idx, "B_MAINSEND", 0)
+          for src_idx in source_track_indices if not keep_direct],
     )
     if not batch.get("ok"):
         return _bus_batch_failure(batch, new_track_index)
@@ -1924,7 +1956,10 @@ async def create_bus(name: str, source_track_indices: list[int]) -> dict:
         "bus_track_index": new_track_index,
         "bus_name": name,
         "sends": sends_created,
-        "note": f"Created bus '{name}' with {len(sends_created)} sends."
+        "sources_play_direct": keep_direct,
+        "note": f"Created bus '{name}' with {len(sends_created)} sends. "
+                + ("The sources also keep their own master/parent sends." if keep_direct
+                   else "The sources now play only through the bus.")
     }
 
 
@@ -3444,6 +3479,7 @@ async def render_project(
         Object with render status, REAPER's computed output target(s), `processing`,
         `delay_seconds` waited, the file's `peak_dbfs`, `silent` (no signal at all), and
         `sound_starts_s` (seconds into the file, None if never); a `note` says what to try.
+        `render_speed` appears when the project's render speed setting slows the render.
         `missing_files` lists audio files REAPER could not find, when there are any.
     """
     if delay_seconds is not None and not (math.isfinite(delay_seconds) and delay_seconds >= 0):
@@ -3518,6 +3554,8 @@ async def render_project(
                 f"REAPER could not find {len(missing)} of the project's audio files (missing_files), so "
                 "items that use them are silent in the render."
             )
+        if result.get("render_speed"):
+            result["note"] = " ".join(filter(None, [result.get("note"), SLOW_RENDER_NOTE.format(speed=result["render_speed"])]))
     return result
 
 
@@ -3793,7 +3831,8 @@ async def add_envelope_point(
     """
     Add a point to an envelope. A missing Volume, Pan, Width, Mute or Trim Volume envelope
     (or a Pre-FX one) is created first: REAPER starts it with a point at 0:00 holding the
-    track's current value, and the response has envelope_created.
+    track's current value, and the response has envelope_created. If REAPER moved the track's
+    own volume, pan or width into that point, moved_from_track and a note say so.
 
     Args:
         envelope_name: Envelope name.
@@ -4292,16 +4331,26 @@ async def set_track_master_send(track_index: int, enabled: bool) -> dict:
 
 # --- ADVANCED FEATURES ---
 
+async def _run_action(command: int) -> dict:
+    info = await reaper_call("GetActionInfo", command)
+    if not info.get("ok"):
+        return info
+    return await reaper_call("RunAction", command, timeout=RENDER_TIMEOUT if info.get("renders") else None)
+
+
 @mcp.tool(annotations=ToolAnnotations(destructiveHint=True))
 async def run_action(action_id: int) -> dict:
     """
-    Run a REAPER action by command ID.
+    Run a REAPER action by command ID. Offline audio files are brought online first, since REAPER
+    would render them as silence and gluing or freezing them would remove the items.
 
     Args:
         action_id: REAPER action/command ID number.
 
+    Returns:
+        missing_files lists audio files REAPER could not find, when a render, glue or freeze needs them.
     """
-    return await reaper_call("Main_OnCommand", action_id, 0)
+    return await _run_action(action_id)
 
 
 @mcp.tool(annotations=ToolAnnotations(destructiveHint=True))
@@ -4318,13 +4367,13 @@ async def run_action_by_name(action_name: str) -> dict:
         action_name: Named command id (e.g. "_RS12345") or a numeric command id string.
 
     Returns:
-        If the named command cannot be resolved,
+        As run_action. If the named command cannot be resolved,
         returns {"ok": False, "error": ...} without firing any action.
     """
     name = action_name.strip()
 
     if name.lstrip("-").isdigit():
-        return await reaper_call("Main_OnCommand", int(name), 0)
+        return await _run_action(int(name))
 
     lookup = await reaper_call("NamedCommandLookup", name)
     cmd_id = lookup.get("ret", 0) or 0
@@ -4335,7 +4384,7 @@ async def run_action_by_name(action_name: str) -> dict:
     if cmd_id == 0:
         return {"ok": False, "error": f"Action not found: {action_name!r}"}
 
-    return await reaper_call("Main_OnCommand", cmd_id, 0)
+    return await _run_action(cmd_id)
 
 
 @mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))

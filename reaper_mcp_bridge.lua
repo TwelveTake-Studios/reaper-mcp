@@ -4,7 +4,7 @@
 -- - All DSL (Domain Specific Language) functions for natural language control
 -- Profile selection is handled by the Python MCP server, not this bridge
 
-local BRIDGE_VERSION = "1.14.1"
+local BRIDGE_VERSION = "1.14.2"
 local BRIDGE_SOURCE = debug and debug.getinfo and debug.getinfo(1, "S").source or ""
 local BRIDGE_PATH = BRIDGE_SOURCE:sub(1, 1) == "@" and BRIDGE_SOURCE:sub(2) or ""
 local INSTANCE_SECTION = "TwelveTake_REAPER_MCP"
@@ -597,6 +597,33 @@ local function CreateClickTrack(start_pos, end_pos, name)
             start = start_pos, ["end"] = end_pos}
 end
 
+-- FX oversampling
+
+local fx_oversampling, SetFXOversampling
+do
+    local FX_OVERSAMPLING = "instance_oversample_shift"
+
+    function fx_oversampling(track, fx_index)
+        local found, level = reaper.TrackFX_GetNamedConfigParm(track, fx_index, FX_OVERSAMPLING)
+        level = found and math.floor(tonumber(level) or 0) or 0
+        return level > 0 and level or nil
+    end
+
+    function SetFXOversampling(track_index, fx_index, level)
+        local track = track_index == -1 and reaper.GetMasterTrack(0) or reaper.GetTrack(0, track_index)
+        if not track then
+            return {ok = false, error = "Track not found"}
+        end
+        if not reaper.TrackFX_SetNamedConfigParm(track, fx_index, FX_OVERSAMPLING, tostring(math.floor(level))) then
+            if reaper.TrackFX_GetFXName(track, fx_index, "") then
+                return {ok = false, error = "REAPER did not accept the oversampling level. This version may be too old for FX oversampling."}
+            end
+            return {ok = false, error = "No FX with index " .. tostring(fx_index) .. " on track " .. tostring(track_index)}
+        end
+        return {ok = true, oversampling = fx_oversampling(track, fx_index) or 0}
+    end
+end
+
 -- Get the FX chain on a track: index, name, bypass and offline state per FX.
 --
 -- GetTrackInfo carries only fx_names, a flat array of strings with no index and no
@@ -628,7 +655,8 @@ local function GetTrackFXList(track_index)
             index = i,
             name = retval and fx_name or "",
             enabled = reaper.TrackFX_GetEnabled(track, i),
-            offline = reaper.TrackFX_GetOffline(track, i)
+            offline = reaper.TrackFX_GetOffline(track, i),
+            oversampling = fx_oversampling(track, i)
         })
     end
 
@@ -794,6 +822,54 @@ local function missing_media()
         end
     end
     return #files > 0 and files or nil
+end
+
+-- Actions
+
+local GetActionInfo, run_action
+do
+    local MEDIA_STATE_ACTIONS = {
+        [40100] = true, [SET_ALL_MEDIA_ONLINE] = true, [40439] = true, [40440] = true, [42356] = true, [42357] = true,
+    }
+    local RENDER_ACTION_RANGES = {
+        {40108, 40108}, {40209, 40209}, {40254, 40254}, {40257, 40257}, {40361, 40362}, {40405, 40405}, {40436, 40436},
+        {40537, 40537}, {40601, 40601}, {40606, 40606}, {40788, 40789}, {40877, 40877}, {40892, 40893}, {40901, 40901},
+        {40936, 40937}, {41207, 41207}, {41223, 41223}, {41588, 41588}, {41716, 41721}, {41824, 41824}, {41993, 41993},
+        {41996, 41996}, {41999, 41999}, {42008, 42009}, {42230, 42230}, {42332, 42332}, {42413, 42418}, {42432, 42434},
+        {42437, 42441}, {42447, 42448}, {42461, 42464}, {42468, 42468}, {42589, 42594}, {42685, 42688}, {43344, 43344},
+        {43349, 43349}, {43810, 43811},
+    }
+    local RENDER_ACTION_WORDS = {"render", "glue", "freeze", "bounce", "normalize", "loudness", "apply track", "apply take"}
+
+    local function action_name(command)
+        return reaper.kbd_getTextFromCmd and reaper.kbd_getTextFromCmd(command, 0) or ""
+    end
+
+    local function action_renders(command)
+        for _, range in ipairs(RENDER_ACTION_RANGES) do
+            if command >= range[1] and command <= range[2] then return true end
+        end
+        local name = action_name(command):lower()
+        if name:find("...", 1, true) then return false end
+        for _, word in ipairs(RENDER_ACTION_WORDS) do
+            if name:find(word, 1, true) then return true end
+        end
+        return false
+    end
+
+    function GetActionInfo(command)
+        return {ok = true, name = action_name(command), renders = action_renders(command)}
+    end
+
+    function run_action(command)
+        local missing_files
+        if not MEDIA_STATE_ACTIONS[command] and not action_name(command):lower():find("offline", 1, true) then
+            bring_media_online()
+            if action_renders(command) then missing_files = missing_media() end
+        end
+        reaper.Main_OnCommand(command, 0)
+        return {ok = true, missing_files = missing_files}
+    end
 end
 
 -- Audio take source
@@ -1560,7 +1636,10 @@ end
 DSL_FUNCTIONS = {
     -- Bridge metadata
     GetBridgeVersion = GetBridgeVersion,
+    GetActionInfo = GetActionInfo,
+    RunAction = run_action,
     InsertFXFromChunk = InsertFXFromChunk,
+    SetFXOversampling = SetFXOversampling,
     ReloadBridge = ReloadBridge,
 
     -- Track info
@@ -1695,6 +1774,34 @@ local function resolve_envelope(track_index, env_name)
     return env, nil, track
 end
 
+local track_control, describe_moved_control
+do
+    local TRACK_CONTROLS = {["Volume"] = "D_VOL", ["Pan"] = "D_PAN", ["Width"] = "D_WIDTH"}
+
+    function track_control(track, env_name)
+        local key = TRACK_CONTROLS[env_name]
+        return key and reaper.GetMediaTrackInfo_Value(track, key)
+    end
+
+    function describe_moved_control(track, env, env_name, before, replaced)
+        local after = track_control(track, env_name)
+        if not before or math.abs(after - before) < 0.000001 then return nil end
+        local _, _, start = reaper.GetEnvelopePoint(env, 0)
+        local control = env_name:lower()
+        local level = reaper.Envelope_FormatValue(env, start)
+        local note = "REAPER moved the track's " .. control .. " (" .. level .. ") into the new envelope and reset the track control. "
+        if replaced then
+            note = note .. "The new point replaced it at 0:00, so " .. level .. " no longer applies."
+        else
+            note = note .. "The envelope's point at 0:00 now holds it; a point added there overrides it."
+        end
+        return {control = control, value = level}, note
+    end
+end
+
+local TOUCH_FIRST_SELECTED_TRACK = 40914
+local LAST_TOUCHED_TRACK_ENVELOPES = {["Width"] = true, ["Width (Pre-FX)"] = true}
+
 local function create_track_envelope(track, env_name)
     local action = TRACK_ENVELOPE_ACTIONS[env_name]
     if not action then return nil end
@@ -1703,9 +1810,17 @@ local function create_track_envelope(track, env_name)
         selected[#selected + 1] = reaper.GetSelectedTrack2(0, i, true)
     end
     for _, t in ipairs(selected) do reaper.SetTrackSelected(t, false) end
+    local function touch(t)
+        reaper.SetTrackSelected(t, true)
+        reaper.Main_OnCommand(TOUCH_FIRST_SELECTED_TRACK, 0)
+        reaper.SetTrackSelected(t, false)
+    end
+    local touched = LAST_TOUCHED_TRACK_ENVELOPES[env_name] and reaper.GetLastTouchedTrack()
+    if LAST_TOUCHED_TRACK_ENVELOPES[env_name] then touch(track) end
     reaper.SetTrackSelected(track, true)
     reaper.Main_OnCommand(action, 0)
     reaper.SetTrackSelected(track, false)
+    if touched then touch(touched) end
     for _, t in ipairs(selected) do
         if reaper.ValidatePtr2(0, t, "MediaTrack*") then reaper.SetTrackSelected(t, true) end
     end
@@ -2482,6 +2597,19 @@ _G.__MIDI_TEST = {note_in_filter = note_in_filter, transpose_notes_pure = transp
                   remove_overlaps_pure = remove_overlaps_pure}
 -- ========================================================================
 
+-- Render speed
+
+local slow_render_speed
+do
+    local RENDER_SPEEDS = {[1] = "offline, limited", [2] = "online, real time", [4] = "offline, limited"}
+
+    function slow_render_speed()
+        local known, speed = false, nil
+        if reaper.get_config_var_string then known, speed = reaper.get_config_var_string("projrenderlimit") end
+        return known and RENDER_SPEEDS[tonumber(speed)] or nil
+    end
+end
+
 local function first_sound_s(gain_to, length, threshold)
     local step = 0.001
     local lo, hi = 0, step
@@ -2738,7 +2866,7 @@ local function RenderProject(path, start_t, end_t, tail, overwrite, skip_postpro
     end
 
     local result = {ok = true, ret = true, output = path, targets = targets, processing = processing,
-                    missing_files = missing_files}
+                    missing_files = missing_files, render_speed = slow_render_speed()}
     local peak = rendered_file_peak(path, sound_threshold)
     if peak then
         result.silent = peak.silent
@@ -3972,8 +4100,16 @@ local function dispatch_call(fname, args)
                             
                             if src_track and dest_track then
                                 local send_idx = reaper.CreateTrackSend(src_track, dest_track)
-                                response.ok = true
+                                response.ok = send_idx >= 0
                                 response.ret = send_idx
+                                if response.ok then
+                                    response.send_index = send_idx
+                                    for key, value in pairs(type(args[3]) == "table" and args[3] or {}) do
+                                        reaper.SetTrackSendInfo_Value(src_track, 0, send_idx, key, value)
+                                    end
+                                else
+                                    response.error = "REAPER did not create the send"
+                                end
                             elseif not src_track then
                                 if not response.error then
                                     response.error = "Source track not found"
@@ -4080,7 +4216,7 @@ local function dispatch_call(fname, args)
                                 local value = args[5]
                                 
                                 local result = reaper.SetTrackSendInfo_Value(track, category, send_idx, param_name, value)
-                                response.ok = true
+                                response.ok = result
                                 response.ret = result
                             else
                                 if not response.error then
@@ -4177,16 +4313,22 @@ local function dispatch_call(fname, args)
                         if type(args[1]) == "number" and type(args[2]) == "string" then
                             local env, err, track = resolve_envelope(args[1], args[2])
                             local created = false
+                            local moved, note
                             if not env and track and TRACK_ENVELOPE_ACTIONS[args[2]] then
                                 local refusal = refuse_envelope_value(
                                     VOLUME_ENVELOPE_NAMES[args[2]] or false, args[4], args[9])
                                 if refusal then
                                     err = refusal
                                 else
+                                    local before = track_control(track, args[2])
                                     env = create_track_envelope(track, args[2])
                                     created = env ~= nil
-                                    if created then
+                                    if not created then
+                                        err = "REAPER did not create the " .. args[2] .. " envelope on track " .. tostring(args[1])
+                                            .. (args[2]:find("^Width") and ". REAPER offers it only when the track's pan mode is Stereo pan" or "")
+                                    else
                                         local at = tonumber(args[3]) or 0
+                                        moved, note = describe_moved_control(track, env, args[2], before, at < 0.000001)
                                         reaper.DeleteEnvelopePointRange(env, at - 0.000001, at + 0.000001)
                                     end
                                 end
@@ -4194,7 +4336,11 @@ local function dispatch_call(fname, args)
                             if env then
                                 local result = insert_track_envelope_point(track, env,
                                     args[3], args[4], args[9], args[5], args[6], args[7])
-                                if created and result.ok then result.envelope_created = true end
+                                if created and result.ok then
+                                    result.envelope_created = true
+                                    result.moved_from_track = moved
+                                    result.note = note
+                                end
                                 for k, v in pairs(result) do response[k] = v end
                             else
                                 response.error = err

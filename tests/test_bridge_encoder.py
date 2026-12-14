@@ -194,7 +194,7 @@ def test_windows_path_escape_preserved(lua_decode):
 
 @pytest.fixture(scope="module")
 def fx_list_block(bridge_src):
-    m = re.search(r"-- Get the FX chain on a track.*?\nend\n", bridge_src, re.S)
+    m = re.search(r"-- FX oversampling\n.*?-- Get the FX chain on a track.*?\nend\n", bridge_src, re.S)
     assert m, "could not locate GetTrackFXList — did it move or get renamed?"
     return m.group(0)
 
@@ -219,6 +219,10 @@ reaper = {{
     end,
     TrackFX_GetEnabled = function(t, i) return t[i + 1].enabled end,
     TrackFX_GetOffline = function(t, i) return t[i + 1].offline end,
+    TrackFX_GetNamedConfigParm = function(t, i, key)
+        if key ~= "instance_oversample_shift" then return false, "" end
+        return true, t[i + 1].oversampling or "0"
+    end,
 }}
 """
 
@@ -245,6 +249,14 @@ def test_returns_index_name_and_enabled_per_fx(fx_list):
         {"index": 1, "name": "ReaComp", "enabled": False, "offline": False},
     ]
     assert out["fx_count"] == 2
+
+
+def test_oversampling_is_listed_only_when_on(fx_list):
+    chain = ('{ {name="ReaLimit", enabled=true, offline=false, oversampling="2"},'
+             '  {name="ReaEQ", enabled=true, offline=false, oversampling="0"} }')
+    rows = fx_list(stub_reaper(chain))["fx"]
+    assert rows[0]["oversampling"] == 2
+    assert "oversampling" not in rows[1]
 
 
 def test_bypassed_fx_is_distinguishable(fx_list):

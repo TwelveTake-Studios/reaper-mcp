@@ -2,7 +2,7 @@
 
 A [TwelveTake Studios](https://twelvetake.com) project.
 
-[![Tools](https://img.shields.io/badge/tools-201-blue)](https://github.com/TwelveTake-Studios/reaper-mcp)
+[![Tools](https://img.shields.io/badge/tools-202-blue)](https://github.com/TwelveTake-Studios/reaper-mcp)
 [![Buy Me a Coffee](https://img.shields.io/badge/Buy%20Me%20a%20Coffee-support-yellow)](https://buymeacoffee.com/twelvetake)
 [![Ko-fi](https://img.shields.io/badge/Ko--fi-support-ff5e5b)](https://ko-fi.com/twelvetake)
 
@@ -12,7 +12,7 @@ Listed in the [MCP Registry](https://registry.modelcontextprotocol.io/) as `mcp-
 
 TwelveTake REAPER MCP is a Model Context Protocol server that enables AI assistants to control REAPER for mixing, mastering, MIDI composition and music production.
 
-**Version:** 1.14.1
+**Version:** 1.14.2
 
 ## Why This Server
 
@@ -25,7 +25,7 @@ In addition to direct control of REAPER, the server includes workflow tools that
 | `setup_sidechain_compression()` | Creates send, routes to channels 3-4, configures ReaComp's detector input — complete sidechain setup in one call |
 | `add_mastering_chain()` | Adds ReaEQ → ReaComp → ReaEQ → ReaLimit to master track with proper signal flow |
 | `add_parallel_compression()` | Creates a bus track, sets up the send, adds compressor — NY-style compression ready to blend |
-| `create_bus()` | Creates a submix track and routes your specified tracks to it |
+| `create_bus()` | Creates a submix track and routes your specified tracks through it |
 | `get_project_summary()` | Returns track count, all track names/volumes/pans/FX, markers, regions, tempo, time signature — everything your AI needs in one call |
 
 ### Zero Configuration
@@ -35,7 +35,7 @@ In addition to direct control of REAPER, the server includes workflow tools that
   don't install anything else in REAPER
 - Copy the script, run it, connect your AI assistant
 
-### 201 Tools Covering Real Production Needs
+### 202 Tools Covering Real Production Needs
 
 - **Full FX control** — add/remove plugins, get/set any parameter by index, manage presets, bypass
 - **FX parameter automation** — automate any plugin knob (flanger depth, filter cutoff, etc.)
@@ -58,7 +58,7 @@ In addition to direct control of REAPER, the server includes workflow tools that
 
 ## Requirements
 
-- REAPER (any recent version; full live suite green through **REAPER 7.79**)
+- REAPER (any recent version; full live suite green through **REAPER 7.86**)
 - Python 3.10+ (for the MCP server)
 - An MCP-compatible AI assistant
 
@@ -344,6 +344,17 @@ can see only the approved folders.
 "Add a mastering chain to the master track"
 ```
 
+### Mixing by Song Section
+Mark the sections of your song, such as Verse, Chorus, Bridge and Solo, with markers or regions, and
+the assistant can mix and master by section. In REAPER, Shift+M adds a marker at the edit cursor and
+asks for its name.
+```
+"Bring the rhythm guitars up 1.5 dB in each chorus"
+"Add more reverb to the vocals in the bridge"
+"Compare the loudness of the first and last chorus"
+"Render the solo to D:/Output/solo.wav"
+```
+
 ### FX and Parameters
 ```
 "What plugins are on track 0?"
@@ -409,7 +420,7 @@ can see only the approved folders.
 | `set_track_input(index, input)` | Set record input |
 | `set_track_monitor(index, mode)` | Set monitor mode |
 
-### FX Operations (19 tools)
+### FX Operations (20 tools)
 
 | Tool | Description |
 |------|-------------|
@@ -424,6 +435,7 @@ can see only the approved folders.
 | `track_fx_get_name(index, fx_index)` | Get FX name |
 | `track_fx_get_enabled(index, fx_index)` | Check if enabled |
 | `track_fx_set_enabled(index, fx_index, enabled)` | Enable/bypass FX |
+| `track_fx_set_oversampling(index, fx_index, level)` | Set an FX plugin's oversampling, from off to about 768 kHz |
 | `track_fx_get_num_params(index, fx_index)` | Count parameters |
 | `track_fx_get_param_name(index, fx_index, param)` | Get parameter name |
 | `track_fx_get_param(index, fx_index, param)` | Get parameter value |
@@ -691,7 +703,7 @@ TwelveTake MCP Analyzer, which `--install-bridge` installs and the ReaPack packa
 |------|-------------|
 | `add_mastering_chain()` | Add EQ→Comp→EQ→Limiter to master |
 | `add_parallel_compression(track, db)` | Set up NY compression |
-| `create_bus(name, tracks)` | Create submix bus |
+| `create_bus(name, tracks, keep_direct?)` | Route tracks through a new submix bus; `keep_direct` makes it a parallel bus |
 | `add_eq(track)` | Add ReaEQ |
 | `add_compressor(track)` | Add ReaComp |
 | `add_limiter(track)` | Add ReaLimit |
