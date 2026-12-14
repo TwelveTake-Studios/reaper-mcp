@@ -190,8 +190,6 @@ def test_render_restores_settings_after_success(render_call, lua_tmp):
         f'RenderProject("{target}", -1, -1, 0, nil)',
     )
     assert out["settings"] == out["initial"]
-    # And the mutation really happened in between — this test would pass vacuously
-    # if RenderProject had stopped writing the settings at all.
     assert out["during_render"]["RENDER_SETTINGS"] == 0
     assert out["during_render"]["RENDER_FILE"] == lua_tmp.as_posix()
     assert out["during_render"]["RENDER_PATTERN"] == "mix"
@@ -609,7 +607,6 @@ def test_render_default_bounds_is_entire_project(render_call, lua_tmp):
         f'RenderProject("{target}", -1, -1, 0, nil)',
     )
     assert out["during_render"]["RENDER_BOUNDSFLAG"] == 1
-    # The range keys are never written on this branch, so they hold user values.
     assert out["during_render"]["RENDER_STARTPOS"] == 10.5
     assert out["during_render"]["RENDER_ENDPOS"] == 99.25
 
@@ -698,13 +695,6 @@ def test_render_empty_targets_fallback_still_refuses_existing(render_call, lua_t
     assert out["render_ran"] is False
 
 
-# --- the dispatcher glue ------------------------------------------------------
-#
-# Everything above calls RenderProject directly, which leaves the process_request
-# branch — arg validation, tonumber coercions, POSITIONAL ORDER, the result merge —
-# unpinned. test_tools.py pins the Python half of the wire (["RenderProject", path,
-# -1, -1, 0, False]); this pins the Lua half that unpacks it, driven through the
-# real decode_json so a JSON false is proven to reach the handler as Lua false.
 
 
 @pytest.fixture(scope="module")

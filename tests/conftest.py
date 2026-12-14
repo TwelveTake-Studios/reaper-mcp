@@ -12,10 +12,9 @@ from pathlib import Path
 
 import pytest
 
-# reaper_mcp_server.py lives at the repo root, one level up from tests/.
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-import reaper_mcp_server as srv  # noqa: E402
+import reaper_mcp_server as srv
 
 
 class Recorder:
@@ -42,9 +41,6 @@ class Recorder:
         self.timeouts = []
         self.response = response if response is not None else {"ok": True, "ret": 0}
 
-    # `timeout` is keyword-only here for the same reason it is on reaper_call: a
-    # positional slot would silently swallow a REAPER argument. Recorded rather than
-    # dropped so a test can assert a tool asked for its own deadline (#11).
     async def __call__(self, func, *args, timeout=None):
         self.calls.append((func, copy.deepcopy(list(args))))
         self.timeouts.append(timeout)

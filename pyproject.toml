@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "twelvetake-reaper-mcp"
-version = "1.13.0"
+version = "1.14.0"
 description = "Model Context Protocol server that enables AI assistants to control REAPER for mixing, mastering, MIDI composition and music production."
 readme = "README.md"
 license = "MIT"
@@ -45,7 +45,7 @@ dependencies = [
     # Capped below 2.0: mcp 2.0 moved/removed `mcp.server.fastmcp`, which this server imports
     # at module scope, so an unbounded constraint resolves to a version that cannot start.
     # Raise the cap only after porting to whatever 2.x calls FastMCP.
-    "mcp>=1.2.0,<2.0",
+    "mcp>=1.21.2,<2.0",
 ]
 
 [project.optional-dependencies]

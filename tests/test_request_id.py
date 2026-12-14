@@ -49,7 +49,7 @@ async def _answer(mailbox, reply, mutate_id=None, delay=0.02):
         for r in reqs:
             text = r.read_text()
             if not text.strip():
-                continue  # mid-claim: the zero-byte window, same as the bridge sees
+                continue
             sent = json.loads(text)
             out = dict(reply)
             if mutate_id is None:

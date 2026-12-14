@@ -95,7 +95,7 @@ reaper = {
     SetExtState = function(section, key, value) ext_state[section .. "/" .. key] = value end,
     DeleteExtState = function(section, key) ext_state[section .. "/" .. key] = nil end,
     time_precise = function() clock = clock + 0.01; return clock end,
-    atexit = function(fn) at_exit[#at_exit + 1] = fn end,
+    atexit = function(fn) at_exit[rawlen(at_exit) + 1] = fn end,
     EnumerateFiles = function(dir, i) return list_dir(dir, i) end,
     Undo_BeginBlock = function() undo_depth = (undo_depth or 0) + 1 end,
     Undo_EndBlock = function(desc) undo_depth = undo_depth - 1; last_undo_desc = desc end,
@@ -109,7 +109,7 @@ reaper = {
         end
         return true
     end,
-    TrackFX_GetCount = function(t) return #t.fx end,
+    TrackFX_GetCount = function(t) return rawlen(t.fx) end,
     GetTrackEnvelopeByName = function(t, name) return t.envelopes[name] end,
     CountEnvelopePoints = function(env) return env.points end,
     file_exists = function(path)
@@ -122,12 +122,12 @@ reaper = {
     end,
     GetMasterTrack = function() return master end,
     GetTrack = function(_, i) return track_at(i) end,
-    CountTracks = function() return #tracks end,
+    CountTracks = function() return rawlen(tracks) end,
     IsTrackSelected = function(t) return t.selected end,
     SetTrackSelected = function(t, s) t.selected = s end,
     GetTrackMediaItem = function(t, i) return t.items[i + 1] end,
-    CountTrackMediaItems = function(t) return #t.items end,
-    CountMediaItems = function() return #all_items() end,
+    CountTrackMediaItems = function(t) return rawlen(t.items) end,
+    CountMediaItems = function() return rawlen(all_items()) end,
     GetMediaItem = function(_, i) return all_items()[i + 1] end,
     IsMediaItemSelected = function(it) return it.selected end,
     SetMediaItemSelected = function(it, s) it.selected = s end,
@@ -156,7 +156,7 @@ reaper = {
     DeleteTrack = function(t)
         for i, x in ipairs(tracks) do if x == t then table.remove(tracks, i) break end end
         for _, x in ipairs(tracks) do
-            for j = #x.sends, 1, -1 do if x.sends[j].dst == t then table.remove(x.sends, j) end end
+            for j = rawlen(x.sends), 1, -1 do if x.sends[j].dst == t then table.remove(x.sends, j) end end
         end
     end,
     GetSetMediaTrackInfo_String = function(t, key, v, set) if set and key == "P_NAME" then t.name = v end return true, t.name end,
@@ -170,14 +170,14 @@ reaper = {
     end,
     CreateTrackSend = function(src, dst)
         table.insert(src.sends, {dst = dst})
-        return #src.sends - 1
+        return rawlen(src.sends) - 1
     end,
     SetTrackSendInfo_Value = function(t, cat, idx, key, v) t.sends[idx + 1][key] = v end,
     TrackFX_AddByName = function(t, name)
         fx_added = (fx_added or 0) + 1
         if not analyzer_installed then return -1 end
         table.insert(t.fx, {name = "JS: TwelveTake MCP Analyzer", analyzer = true, added_as = name})
-        return #t.fx - 1
+        return rawlen(t.fx) - 1
     end,
     TrackFX_GetFXName = function(t, i) local fx = t.fx[i + 1] return fx ~= nil, fx and fx.name or "" end,
     TrackFX_Delete = function(t, i) table.remove(t.fx, i + 1) end,
@@ -233,27 +233,27 @@ def state(bridge):
     return json.loads(bridge.eval("""(function()
         local names, sel, fx, sends, muted, isel = {}, {}, {}, {}, {}, {}
         for i, t in ipairs(tracks) do
-            names[i] = t.name; sel[i] = t.selected; fx[i] = #t.fx; sends[i] = #t.sends
+            names[i] = t.name; sel[i] = t.selected; fx[i] = rawlen(t.fx); sends[i] = rawlen(t.sends)
         end
         for i, t in ipairs(tracks) do for j, it in ipairs(t.items) do
-            muted[#muted + 1] = it.mute; isel[#isel + 1] = it.selected
+            muted[rawlen(muted) + 1] = it.mute; isel[rawlen(isel) + 1] = it.selected
         end end
         local function j(v)
             local parts = {}
-            for _, x in ipairs(v) do parts[#parts + 1] = tostring(x) end
+            for _, x in ipairs(v) do parts[rawlen(parts) + 1] = tostring(x) end
             return "[" .. table.concat(parts, ",") .. "]"
         end
         return string.format('{"names":["%s"],"sel":%s,"fx":%s,"sends":%s,"muted":%s,"item_sel":%s,' ..
             '"master_fx":%d,"master_sel":%s,"ts":[%s,%s],"loop":[%s,%s],"cursor":%s}',
             table.concat(names, '","'), j(sel), j(fx), j(sends), j(muted), j(isel),
-            #master.fx, tostring(master.selected), ts[1], ts[2], loop[1], loop[2], cursor)
+            rawlen(master.fx), tostring(master.selected), ts[1], ts[2], loop[1], loop[2], cursor)
     end)()"""))
 
 
 def last_call(bridge):
     return json.loads(bridge.eval("""(function()
-        local c = calls[#calls]
-        local function j(v) local p = {} for _, x in ipairs(v) do p[#p + 1] = '"' .. tostring(x) .. '"' end return "[" .. table.concat(p, ",") .. "]" end
+        local c = calls[rawlen(calls)]
+        local function j(v) local p = {} for _, x in ipairs(v) do p[rawlen(p) + 1] = '"' .. tostring(x) .. '"' end return "[" .. table.concat(p, ",") .. "]" end
         return string.format('{"action":"%s","ts":[%s,%s],"selected":%s,"muted":%s,"track_count":%d,"sends":%s}',
             c.action, c.ts[1], c.ts[2], j(c.selected), j(c.muted), c.track_count, j(c.sends))
     end)()"""))

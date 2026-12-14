@@ -2,7 +2,7 @@
 
 A [TwelveTake Studios](https://twelvetake.com) project.
 
-[![Tools](https://img.shields.io/badge/tools-191-blue)](https://github.com/TwelveTake-Studios/reaper-mcp)
+[![Tools](https://img.shields.io/badge/tools-201-blue)](https://github.com/TwelveTake-Studios/reaper-mcp)
 [![Buy Me a Coffee](https://img.shields.io/badge/Buy%20Me%20a%20Coffee-support-yellow)](https://buymeacoffee.com/twelvetake)
 [![Ko-fi](https://img.shields.io/badge/Ko--fi-support-ff5e5b)](https://ko-fi.com/twelvetake)
 
@@ -12,7 +12,7 @@ Listed in the [MCP Registry](https://registry.modelcontextprotocol.io/) as `mcp-
 
 TwelveTake REAPER MCP is a Model Context Protocol server that enables AI assistants to control REAPER for mixing, mastering, MIDI composition and music production.
 
-**Version:** 1.13.0
+**Version:** 1.14.0
 
 ## Why This Server
 
@@ -35,7 +35,7 @@ In addition to direct control of REAPER, the server includes workflow tools that
   don't install anything else in REAPER
 - Copy the script, run it, connect your AI assistant
 
-### 191 Tools Covering Real Production Needs
+### 201 Tools Covering Real Production Needs
 
 - **Full FX control** — add/remove plugins, get/set any parameter by index, manage presets, bypass
 - **FX parameter automation** — automate any plugin knob (flanger depth, filter cutoff, etc.)
@@ -44,6 +44,8 @@ In addition to direct control of REAPER, the server includes workflow tools that
 - **MIDI** — create items, add notes individually or in batches, edit velocities
 - **MIDI editing** — transpose, quantize with swing, humanize, snap to a scale, stretch, legato,
   strum, velocity ramps — each targetable by pitch range, beat window, or channel
+- **MIDI controllers**: add, read, change and delete CC, pitch bend, program change and aftertouch
+  events, and add CC and pitch bend ramps you can reshape in the MIDI editor
 - **Audio items** — import, split, duplicate, fade, position, mute
 - **Markers & regions**: create, rename, delete and jump to them
 - **Session organizing**: move tracks and folders, hide tracks from the arrange view or mixer,
@@ -208,7 +210,7 @@ a number back means the server, bridge, and REAPER are all talking.
 To work on the server itself, run it from a clone instead of from PyPI. Install the dependencies:
 
 ```bash
-pip install -r requirements.txt   # or: pip install "mcp>=1.2.0,<2.0"
+pip install -r requirements.txt   # or: pip install "mcp>=1.21.2,<2.0"
 ```
 
 Point your MCP client at the local script:
@@ -567,6 +569,33 @@ without selecting anything by hand. Timing is in beats, pitch in semitones. Each
 
 `remove_overlapping_midi_notes` is the only one here that can remove notes; the rest only move
 what is already there. It is flagged `destructive` so a client can prompt first.
+
+### MIDI Controllers (10 tools)
+
+These tools add, list, change and delete the CC, pitch bend, program change and aftertouch events in
+a MIDI item. Beats count from the item start. A ramp is two events joined by a REAPER curve, so you
+can drag either end in the MIDI editor.
+
+By default, a new event replaces an existing one of the same type, channel and beat; for a CC, the
+controller number must match too. A ramp replaces all matching events between its start and end, and a
+program change also replaces the bank select at its beat. Pass `replace=False` to keep the existing
+events.
+
+| Tool | Description |
+|------|-------------|
+| `add_midi_cc(track, item, cc, value, beat, channel, shape, replace)` | Add one CC event, such as a sustain pedal press |
+| `add_midi_cc_ramp(track, item, cc, start_value, end_value, start_beat, end_beat, ...)` | Add a smooth ramp between two CC values |
+| `add_pitch_bend(track, item, semitones, beat, bend_range, ...)` | Add one pitch bend, which holds until the next one |
+| `add_pitch_bend_ramp(track, item, start_semitones, end_semitones, start_beat, end_beat, bend_range, ...)` | Add a smooth bend between two pitches |
+| `add_program_change(track, item, program, beat, bank_msb, bank_lsb, ...)` | Add a program change, with an optional bank select (CC 0 and CC 32) |
+| `add_aftertouch(track, item, pressure, beat, pitch, ...)` | Add channel pressure, or poly aftertouch for one note |
+| `add_midi_events_batch(track, item, events, bend_range, replace)` | Add many events of any of these types in one call |
+| `get_midi_events(track, item, type, cc, channel, start_beat, end_beat, ...)` | List the events, filtered by type, CC number, channel or beat range |
+| `set_midi_event(track, item, event_index, value, beat, channel, shape, ...)` | Change one event's value, beat, channel or curve |
+| `delete_midi_events(track, item, type, cc, channel, start_beat, end_beat)` | Delete events by type, CC number, channel or beat range; `type="all"` covers every type. Notes are not affected |
+
+`bend_range` is the instrument's pitch bend range in semitones (default 2). Set it to match the
+instrument, or bends land on the wrong pitch.
 
 ### Audio Items (17 tools)
 

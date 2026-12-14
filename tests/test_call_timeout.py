@@ -19,7 +19,6 @@ def run(coro):
     return asyncio.run(coro)
 
 
-# --- the deadline reaches the transport ------------------------------------------
 
 def test_render_project_asks_for_the_render_deadline(reaper):
     run(srv.render_project("/tmp/out.wav", start_time=0.0, end_time=1.0))
@@ -60,7 +59,6 @@ def test_timeout_is_keyword_only():
         run(srv.reaper_call("CountTracks", 0, 99.0, _positional_deadline=True))
 
 
-# --- the transport actually honors it -------------------------------------------
 
 def test_transport_waits_the_per_call_deadline_not_the_global(monkeypatch, tmp_path):
     """A short global must not cut a call that asked for longer."""

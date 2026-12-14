@@ -65,7 +65,6 @@ def main() -> int:
     print(f"Testing REAPER file bridge at:\n  {BRIDGE_DIR}")
     print("=" * 56)
 
-    # Test 1: connectivity via track count
     print("\n1. Track count (CountTracks)...")
     result = reaper_call("CountTracks", [0])
     if not result.get("ok"):
@@ -77,7 +76,6 @@ def main() -> int:
         return 1
     print(f"   [PASS] Project has {result.get('ret')} tracks")
 
-    # Test 2: master track info
     print("\n2. Master track (GetTrackInfo -1)...")
     result = reaper_call("GetTrackInfo", [-1])
     info = result.get("info", {})

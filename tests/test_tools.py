@@ -15,7 +15,6 @@ def run(coro):
     return asyncio.run(coro)
 
 
-# --- pure helper (no mock needed) ---
 
 def test_db_to_linear():
     assert srv.db_to_linear(0) == pytest.approx(1.0)
@@ -82,7 +81,6 @@ def test_response_is_returned_unchanged(reaper):
     assert run(srv.get_track_count()) == {"ok": True, "ret": 9}
 
 
-# --- Take FX (v1.3.0): addressing, marshaling, validation ---
 
 def test_take_fx_get_count_marshaling(reaper):
     run(srv.take_fx_get_count(0, 1, 2))
@@ -118,7 +116,7 @@ def test_take_fx_negative_index_is_rejected_without_calling_reaper(reaper):
     result = run(srv.take_fx_get_count(0, -1, 2))
     assert result["ok"] is False
     assert "item_index" in result["error"]
-    assert reaper.calls == []  # validation short-circuits before the bridge
+    assert reaper.calls == []
 
 
 def test_take_fx_negative_fx_index_is_rejected(reaper):
@@ -128,7 +126,6 @@ def test_take_fx_negative_fx_index_is_rejected(reaper):
     assert reaper.calls == []
 
 
-# --- Takes & comping (v1.3.0 Phase B) ---
 
 def test_get_takes_marshaling(reaper):
     run(srv.get_takes(0, 1))
@@ -177,13 +174,10 @@ def test_takes_negative_index_rejected_before_bridge(reaper):
     assert reaper.calls == []
 
 
-# --- v1.3.1: fixed call paths (PR #1, @nuxero) ---
-# These pin tools to their explicit bridge handlers. The old raw-API names fell through
-# to the generic bridge fallback, which cannot resolve pointers (the tools never worked).
 
 def test_create_midi_item_uses_dsl_handler(reaper):
     run(srv.create_midi_item(0, 1.0, 4.0))
-    assert reaper.last == ("CreateMIDIItem", [0, 1.0, 5.0])  # start, end = pos + length
+    assert reaper.last == ("CreateMIDIItem", [0, 1.0, 5.0])
 
 
 def test_add_midi_note_sends_beats_for_the_bridge_to_convert(reaper):
@@ -219,7 +213,6 @@ def test_get_track_peak_handler(reaper):
     assert reaper.last == ("Track_GetPeakInfo", [0, 1])
 
 
-# --- v1.3.1: new tools (PR #1, @nuxero) ---
 
 def test_track_fx_add_by_name_position(reaper):
     run(srv.track_fx_add_by_name(0, "ReaEQ"))
@@ -468,7 +461,6 @@ def test_master_send(reaper):
     assert reaper.last == ("SetMediaTrackInfo_Value", [2, "B_MAINSEND", 0])
 
 
-# --- v1.3.2: explicit handlers for the remaining generic-fallback victims ---
 
 def test_midi_item_tools_marshaling(reaper):
     run(srv.delete_midi_note(0, 1, 2))
@@ -936,7 +928,6 @@ def test_create_bus_reports_a_failed_rename_instead_of_claiming_success(monkeypa
     result = run(srv.create_bus("Drum Bus", [0]))
     assert result["ok"] is False
     assert "naming it failed" in result["error"]
-    # The caller still learns which track was left behind.
     assert result["bus_track_index"] == 3
 
 

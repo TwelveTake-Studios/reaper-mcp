@@ -37,11 +37,8 @@ def mailbox(tmp_path, monkeypatch):
     """
     monkeypatch.setattr(srv, "BRIDGE_DIR_PROBLEM", None, raising=False)
     monkeypatch.setattr(srv, "BRIDGE_DIR", tmp_path)
-    monkeypatch.setattr(srv, "FILE_TIMEOUT", 0.2)  # nothing will answer; fail fast
+    monkeypatch.setattr(srv, "FILE_TIMEOUT", 0.2)
     monkeypatch.setattr(srv, "request_counter", 0)
-    # Claiming is gated on the deployed bridge carrying the mid-claim guard, so these
-    # tests declare that bridge. Without it reaper_call_file takes the single-shot
-    # fallback and there is no claim to test.
     monkeypatch.setitem(srv._bridge_check, "claims_ok", True)
     return tmp_path
 
@@ -149,9 +146,6 @@ def test_timeout_cleans_up_its_own_request_file(mailbox):
     assert list(mailbox.glob("request_*.json")) == []
 
 
-# --------------------------------------------------------------------------
-# PART B -- needs a running REAPER with the bridge loaded
-# --------------------------------------------------------------------------
 
 _BRIDGE_PROBE = None
 
@@ -168,7 +162,7 @@ def live_bridge():
     global _BRIDGE_PROBE
     if _BRIDGE_PROBE is None:
         original = srv.FILE_TIMEOUT
-        srv.FILE_TIMEOUT = 2.0  # a loaded bridge answers in milliseconds
+        srv.FILE_TIMEOUT = 2.0
         try:
             probe = run(srv.reaper_call_file("GetAppVersion", []))
         finally:

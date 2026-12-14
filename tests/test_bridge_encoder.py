@@ -55,7 +55,6 @@ def test_empty_marked_array_is_brackets(lua_run):
 
 
 def test_empty_unmarked_table_stays_object(lua_run):
-    # Backwards-compat: only tables tagged via as_array() flip to []; bare {} is still {}.
     assert lua_run("return encode_json({})") == "{}"
 
 
@@ -69,24 +68,20 @@ def test_nonempty_arrays_unchanged(lua_run):
 
 
 def test_empty_array_field_nested_in_object(lua_run):
-    # The real response shape: a list field that happens to be empty.
     assert lua_run("return encode_json({markers = as_array({})})") == '{"markers":[]}'
 
 
 def test_marker_survives_table_insert(lua_run):
-    # Every real site marks at declaration, then fills with table.insert in a loop.
     out = lua_run("local t = as_array({}); table.insert(t, 7); table.insert(t, 8); return encode_json(t)")
     assert out == "[7,8]"
 
 
 def test_marker_survives_length_append(lua_run):
-    # fx/takes/notes/points sites populate with t[#t+1] = ... instead of table.insert.
     out = lua_run("local t = as_array({}); t[#t+1] = 5; t[#t+1] = 6; return encode_json(t)")
     assert out == "[5,6]"
 
 
 def test_length_operator_intact_on_marked_empty(lua_run):
-    # The marker must not break `#t` (used for the loop bounds and emptiness checks).
     assert lua_run("return #as_array({})") == 0
 
 
@@ -100,16 +95,9 @@ def test_non_finite_numbers_inside_arrays_encode_as_null(lua_run):
 
 
 def test_array_of_empty_arrays(lua_run):
-    # Marker recursion: encoder recurses into nested marked tables.
     assert lua_run("return encode_json(as_array({ as_array({}) }))") == "[[]]"
 
 
-# --- decoder (v1.6.1) -------------------------------------------------------
-#
-# The decoder had no coverage at all. Two silent-corruption bugs lived here: a
-# number pattern that rejected scientific notation, and an array scanner that was
-# not string-aware. Both produced a SHORT argument list rather than an error, and a
-# short argument list is how a bad value becomes a wrong REAPER call.
 
 
 @pytest.fixture(scope="module")
@@ -156,7 +144,6 @@ def test_decodes_plain_numbers(lua_decode):
 
 
 def test_decodes_scientific_notation(lua_decode):
-    # db_to_linear(-100) is 1e-05. Before the fix this whole branch returned nil.
     assert lua_decode("return decode_json('1.2e-05')") == pytest.approx(1.2e-05)
     assert lua_decode("return decode_json('1e5')") == pytest.approx(1e5)
     assert lua_decode("return decode_json('-3.4E+2')") == pytest.approx(-340.0)
@@ -173,7 +160,6 @@ def test_small_float_does_not_shorten_the_arg_list(lua_decode):
 
 
 def test_comma_inside_a_string_does_not_split_the_element(lua_decode):
-    # A track named 'Gtr, DI' used to become two arguments and shift everything after it.
     assert lua_decode("""return #decode_json('["Gtr, DI"]')""") == 1
     assert lua_decode("""return decode_json('["Gtr, DI"]')[1]""") == "Gtr, DI"
 
@@ -188,13 +174,10 @@ def test_escaped_quote_inside_a_string_element(lua_decode):
 
 
 def test_malformed_element_fails_loudly_instead_of_shortening(lua_decode):
-    # Unparseable element -> whole parse fails -> the caller gets a real error,
-    # rather than a silently shorter argument list aimed at the wrong target.
     assert lua_decode("return decode_json('[1,@,3]')") is None
 
 
 def test_literal_null_is_still_accepted(lua_decode):
-    # `null` legitimately decodes to nil and must not be mistaken for malformed.
     assert lua_decode("return decode_json('[1,null,3]') ~= nil") is True
 
 
@@ -204,19 +187,9 @@ def test_nested_structures_still_parse(lua_decode):
 
 
 def test_windows_path_escape_preserved(lua_decode):
-    # Guards the single-pass unescape fix: '\\r' in a path must not become a CR.
     assert lua_decode(r"""return decode_json('"C:\\\\Temp\\\\reaper"')""") == r"C:\Temp\reaper"
 
 
-# --- GetTrackFXList (v1.6.1) ------------------------------------------------
-#
-# track_fx_get_list documented an `fx` array of {index, name, enabled} but called
-# GetTrackInfo, whose payload has only `fx_names` (bare strings). Reported by
-# @SNChicago in PR #9.
-#
-# The mocked suite cannot see this: it pins the Python-side function NAME, while the
-# missing keys are produced in Lua. So the real handler runs here against a stub
-# REAPER, which is the only place in public CI where the response shape is pinned.
 
 
 @pytest.fixture(scope="module")
@@ -280,8 +253,6 @@ def test_bypassed_fx_is_distinguishable(fx_list):
 
 
 def test_offline_is_reported_separately_from_bypass(fx_list):
-    # An offline plugin is not the same as a bypassed one, and `enabled` alone
-    # cannot tell them apart.
     chain = '{ {name="Massive", enabled=true, offline=true} }'
     out = fx_list(stub_reaper(chain))
     assert out["fx"][0] == {"index": 0, "name": "Massive", "enabled": True, "offline": True}
@@ -476,7 +447,6 @@ def test_missing_track_is_rejected_before_touching_anything(insert_audio):
     response, state = insert_audio('InsertAudioFile(99, "kick.wav", 1.0)')
     assert response["ok"] is False
     assert response["error"] == "Track not found"
-    # A nil Lua value has no key at all once encoded, so absent means "never inserted".
     assert state.get("track") is None, "nothing should have been inserted"
     assert state["cursor"] == 12.5, "the cursor should not have moved"
 
@@ -569,7 +539,6 @@ def test_get_track_info_returns_volume_and_pan(encoder_block, track_info_block):
     source = f"{encoder_block}\n{track_info_block}\n{TRACK_INFO_STUB}\nreturn encode_json(GetTrackInfo(0))"
     info = json.loads(lua.execute(source))["info"]
     assert info["volume"] == pytest.approx(0.5)
-    # 0.5 linear is about -6.02 dB.
     assert info["volume_db"] == pytest.approx(-6.0206, abs=1e-3)
     assert info["pan"] == pytest.approx(-0.25)
     assert info["muted"] is False
@@ -582,8 +551,6 @@ def test_silent_track_reports_a_floor_not_negative_infinity(encoder_block, track
     stub = TRACK_INFO_STUB.replace("D_VOL = 0.5", "D_VOL = 0")
     source = f"{encoder_block}\n{track_info_block}\n{stub}\nreturn encode_json(GetTrackInfo(0))"
     raw = lua.execute(source)
-    # Lua renders -math.huge as "-inf", which is not valid JSON. Match that exactly:
-    # a bare "inf" also occurs inside the "info" key and would false-positive.
     assert "-inf" not in raw and "nan" not in raw, raw
     assert json.loads(raw)["info"]["volume_db"] == -150
 

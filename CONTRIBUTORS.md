@@ -2,10 +2,9 @@
 
 People outside the project whose work is in the product. Listed by first contribution.
 
-Because releases are published from a private working repo (see `CONTRIBUTING.md`), external
-work is ported by hand rather than merged, and before v1.6.1 that left no trace in the commit
-history at all. This file exists so the record is somewhere durable. From v1.6.1 onward
-contributors are also added as co-authors on the published commit.
+Releases are published from a private working repo (see `CONTRIBUTING.md`). Pull requests have been
+merged here since August 2026. Earlier outside work was ported by hand, and before v1.6.1 that left
+no trace in the commit history, so this file keeps the record.
 
 ---
 
@@ -67,6 +66,9 @@ The largest external contribution to this project, across three releases.
 
 ### Artem Kolos, [@tipharez-allmighty](https://github.com/tipharez-allmighty)
 
+- **[PR #30](https://github.com/TwelveTake-Studios/reaper-mcp/pull/30)** - made
+  `get_item_info`, `get_track_items` and `get_selected_items` report where an audio item's recording
+  is on disk and which part of it plays. Ships in **v1.14.0**.
 - **[PR #28](https://github.com/TwelveTake-Studios/reaper-mcp/pull/28)** - added
   `get_project_file_fx` and `import_fx_from_project`, which bring an FX, or a track's whole chain,
   with its settings from another saved project into the open one, with a new bridge function, lupa

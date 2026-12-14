@@ -56,7 +56,7 @@ reaper = {
         log.chunks[#log.chunks + 1] = chunk
         if reject_chunks then return false end
         t.fx = {}
-        for name in chunk:gmatch("\\n<VST \\"([^\\"]*)\\"") do t.fx[#t.fx + 1] = name end
+        for name in chunk:gmatch("\\n<VST \\"([^\\"]*)\\"") do t.fx[rawlen(t.fx) + 1] = name end
         return true
     end,
     TrackFX_CopyToTrack = function(src, i, dest, pos, move)

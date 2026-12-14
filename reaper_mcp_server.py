@@ -11,7 +11,7 @@ Author: TwelveTake Studios LLC
 License: MIT
 """
 
-__version__ = "1.13.0"
+__version__ = "1.14.0"
 
 import os
 import asyncio
@@ -76,13 +76,10 @@ def reaper_resource_dir() -> Path:
     Override with REAPER_BRIDGE_DIR for portable installs or a non-standard location.
     """
     if sys.platform == "win32":
-        # Kept byte-identical to the pre-1.6.1 expression so existing Windows
-        # installs resolve to exactly the same directory they always have.
         return Path(os.path.expandvars(r"%APPDATA%\REAPER"))
     home = Path.home()
     if sys.platform == "darwin":
         return home / "Library" / "Application Support" / "REAPER"
-    # Linux: modern REAPER uses ~/.config/REAPER; older and portable installs use ~/.reaper.
     config_dir = home / ".config" / "REAPER"
     legacy_dir = home / ".reaper"
     if not config_dir.exists() and legacy_dir.exists():
@@ -120,20 +117,12 @@ def bridge_dir_problem(path: Path) -> Optional[str]:
 BRIDGE_DIR = Path(os.getenv("REAPER_BRIDGE_DIR") or default_bridge_dir())
 BRIDGE_DIR_PROBLEM = bridge_dir_problem(BRIDGE_DIR)
 
-# The bridge script version this server needs. REAPER runs whatever copy is deployed in
-# its Scripts folder, deployed by hand, so the halves drift. Anything older cannot answer
-# GetBridgeVersion and is reported as out of date instead of failing in obscure ways.
 def min_bridge_version(platform: str = sys.platform) -> str:
-    return "1.13.0"
+    return "1.14.0"
 
 
 MIN_BRIDGE_VERSION = min_bridge_version()
 
-# How long to wait for the bridge to answer. Configurable because the bridge answers
-# only after the work finishes and renders run at roughly realtime, so 5s reports a
-# failure for any render longer than five seconds while REAPER completes it normally.
-# Raising this globally also makes a genuinely dead bridge take that long to diagnose,
-# which is why it is a knob rather than a larger default.
 try:
     FILE_TIMEOUT = float(os.getenv("REAPER_FILE_TIMEOUT", "5.0"))
     if FILE_TIMEOUT <= 0:
@@ -143,10 +132,6 @@ except ValueError:
 FILE_POLL_INTERVAL = 0.02
 MALFORMED_REPLY_SECONDS = 0.5
 
-# Deadline for calls that block the bridge for as long as the work takes. Renders run at
-# roughly realtime, so the 5s transport default reports a failure for anything past five
-# seconds of audio. This is a per-call override rather than a bigger FILE_TIMEOUT: raising
-# the global one makes a genuinely dead bridge take that long to diagnose on EVERY call.
 try:
     RENDER_TIMEOUT = float(os.getenv("REAPER_RENDER_TIMEOUT", "600.0"))
     if RENDER_TIMEOUT <= 0:
@@ -219,11 +204,6 @@ DISABLED_TOOLS = parse_tool_list(os.getenv("REAPER_MCP_DISABLED_TOOLS"))
 # Create MCP server
 mcp = FastMCP(
     "twelvetake-reaper-mcp",
-    # Conventions stated ONCE here instead of repeated in 176 docstrings. Every client pays
-    # for the tool list on every turn of every session, and "Track index (0-based)." alone
-    # was written out 56 times. Paying ~700 bytes here is what makes deleting those safe:
-    # if a convention is cut from the docstrings it MUST be stated below, or the model is
-    # guessing at arguments for something editing the user's project.
     instructions="""TwelveTake REAPER MCP Server - Controls REAPER DAW for mixing, mastering, and music production.
 
 CONVENTIONS (apply to every tool unless its own description says otherwise):
@@ -242,6 +222,12 @@ CONVENTIONS (apply to every tool unless its own description says otherwise):
   than failing, and report the count in `clamped`.
 - MIDI transform tools answer with {ok, notes_changed, clamped, skipped,
   out_of_bounds, notes:[...]}.
+- CC, pitch bend, program change and aftertouch tools share: beat (from the item start, 0 or
+  later); channel (0-15); shape, the curve from an event to the next (square holds, linear,
+  slow_start_end, fast_start, fast_end, bezier); replace (default true: clears the same kind of
+  event at that spot, or across a ramp, since REAPER would stack them); and bend_range, the
+  instrument's pitch bend range in semitones, which must match its own setting. They answer
+  with events_added, replaced, past_item_end and events.
 - MIDI note lists are large: a 256-note item is roughly 44,000 bytes, because each note
   carries index, pitch, velocity, channel, selected, muted and its timing in BOTH seconds
   (start_time/end_time) and beats (start_beat/end_beat). Two opt-outs, both defaulting to
@@ -263,27 +249,12 @@ Use get_project_summary() first to get complete project context in one call."""
 )
 mcp._mcp_server.version = __version__
 
-# Where this process starts in the 999-slot ring.
-#
-# It used to be 0 in every process, so the first call of EVERY server picked
-# request_1.json. One stdio server is spawned per MCP client, and @SNChicago counted ten
-# live server processes against one mailbox minutes after a single client restart (#16).
-# Ten processes whose first unslotted write all target slot 1 is not an unlucky
-# collision, it is a scheduled one.
-#
-# Exclusive-create claiming already makes co-selection impossible, but the fallback path
-# below does not claim, so the seed is what keeps those processes apart there. PID rather
-# than random so a mailbox is reproducible while debugging.
 request_counter = os.getpid() % 999
 
 # --- Communication Layer ---
 
 
 
-# Response files this server may sweep. Covers today's response_<n>.json and the
-# WS4-planned response_<pid>_<n>.json, so the PID-namespacing work does not have to
-# rewrite the sweep. Deliberately NOT request files: an orphaned request is the
-# bridge's to answer, and a live one belongs to another server sharing the mailbox.
 _RESPONSE_FILE_RE = re.compile(r"^response_\d+(?:_\d+)?\.json$")
 
 
@@ -309,7 +280,6 @@ def sweep_orphaned_responses(bridge_dir: Path, older_than: Optional[float] = Non
     stop the server from starting.
     """
     if older_than is None:
-        # Resolved at call time so monkeypatched FILE_TIMEOUT is honored.
         older_than = FILE_TIMEOUT + 2.0
     try:
         entries = list(bridge_dir.iterdir())
@@ -321,15 +291,11 @@ def sweep_orphaned_responses(bridge_dir: Path, older_than: Optional[float] = Non
         if not _RESPONSE_FILE_RE.match(entry.name):
             continue
         try:
-            # abs(): a response stamped in the FUTURE (written while the clock was
-            # fast, then stepped back - dual-boot RTC mismatch, VM restore, NTP) can
-            # no more have a live reader than an old one, and without this it would
-            # dodge the sweep at every restart until wall time caught up.
             if abs(now - entry.stat().st_mtime) > older_than:
                 entry.unlink()
                 swept += 1
         except OSError:
-            continue  # claimed or removed concurrently; not ours to fight over
+            continue
     return swept
 
 
@@ -346,24 +312,12 @@ async def reaper_call_file(func: str, args: list, timeout: float = None, calls: 
     global request_counter
     deadline = FILE_TIMEOUT if timeout is None else timeout
 
-    # Refuse rather than create a junk directory and then time out against it forever.
     if BRIDGE_DIR_PROBLEM:
         return {"ok": False, "error": BRIDGE_DIR_PROBLEM}
 
     # Ensure bridge directory exists
     BRIDGE_DIR.mkdir(parents=True, exist_ok=True)
 
-    # Every request carries an id and the bridge echoes it back. Claiming makes the slot
-    # provably ours, but the fallback path below does not claim, and a response read out
-    # of a slot we do not own is a well-formed WRONG ANSWER rather than a timeout -- the
-    # failure mode claiming was introduced to kill (#16). The id is what makes that loud.
-    # It also closes the abandonment case: a slot reclaimed after a timeout could still
-    # read the previous call's answer, because the stale response is newer than the new
-    # request and nothing distinguished them.
-    #
-    # uuid rather than pid+counter: a pid is reused after a process dies and a restarted
-    # process starts its counter over, so pid+counter repeats across restarts, which is
-    # exactly when abandoned responses are lying around.
     request_id = uuid.uuid4().hex[:16]
     if calls is None:
         request = {"func": func, "args": args, "id": request_id}
@@ -374,36 +328,11 @@ async def reaper_call_file(func: str, args: list, timeout: float = None, calls: 
         request["undo"] = undo
     payload = json.dumps(request, ensure_ascii=False).encode("utf-8")
 
-    # Claim a slot by EXCLUSIVE CREATE rather than trusting the counter.
-    #
-    # `request_counter` is a per-process global starting at 0, and the mailbox
-    # is shared by every MCP client on this machine. One stdio server is
-    # spawned per client (Claude Desktop and Claude Code each get their own),
-    # so two live servers both allocated request_1.json on their first call and
-    # collided from then on. Observed failure modes: a request silently
-    # overwritten (caller times out), a response deleted by the other process
-    # mid-wait, and worst - CROSS-TALK, where one client reads the answer to
-    # the other client's question and returns it as a success. A well-formed
-    # wrong answer is far more dangerous than a timeout for a measurement
-    # pipeline.
-    #
-    # O_EXCL makes co-selection impossible: only one process can create a given
-    # request_N.json, and the loser advances to the next slot. The bridge derives
-    # response_N from the request's own index and matches names against
-    # ^request_(%d+)%.json$, so the filename format MUST stay request_<int>.json:
-    # PID-suffixed names would never be seen by it.
     request_file = None
     response_file = None
     claim_error = None
 
     if not _bridge_check["claims_ok"]:
-        # Deployed bridge predates the mid-claim guard (or has not been probed yet).
-        # Claiming would leave request_N.json visible at zero bytes while the stale
-        # response is cleared, and a bridge without the guard answers that window with
-        # "Malformed request JSON" -- a false failure for a valid call. Fall back to
-        # the single-shot write those bridges were built against. It cannot protect
-        # against a second client, which is exactly what it did before 1.6.6, so the
-        # upgrade is never a downgrade for anyone.
         request_counter = (request_counter % 999) + 1
         request_file = BRIDGE_DIR / f"request_{request_counter}.json"
         response_file = BRIDGE_DIR / f"response_{request_counter}.json"
@@ -413,28 +342,18 @@ async def reaper_call_file(func: str, args: list, timeout: float = None, calls: 
             pass
         request_file.write_bytes(payload)
 
-    # Skipped entirely when the fallback above already placed the request.
     for _ in range(999 if request_file is None else 0):
         request_counter = (request_counter % 999) + 1
         candidate = BRIDGE_DIR / f"request_{request_counter}.json"
         try:
             fd = os.open(candidate, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
         except FileExistsError:
-            continue  # another process (or an abandoned call) owns this slot
+            continue
         except OSError as exc:
-            # Only FileExistsError means "taken". Anything else -- no
-            # permission, full disk, read-only mount -- is a fault that will
-            # hit every other slot too, so advancing would burn 998 more
-            # attempts and then report a full mailbox: the wrong diagnosis
-            # for the wrong problem.
             claim_error = exc
             break
         request_file = candidate
         response_file = BRIDGE_DIR / f"response_{request_counter}.json"
-        # The slot is ours, so any response_N sitting here is an orphan from
-        # an abandoned earlier call (the mailbox held exactly such an orphan,
-        # response_21.json, for 12 days). Drop it before writing the request:
-        # this is what stops it being read back as our answer.
         try:
             response_file.unlink(missing_ok=True)
         except OSError:
@@ -474,17 +393,8 @@ async def reaper_call_file(func: str, args: list, timeout: float = None, calls: 
                         response_data = json.loads(response_text)
                         answered = response_data.get("id")
                         if answered is not None and answered != request_id:
-                            # Someone else's answer is sitting in this slot. Do not
-                            # return it: a well-formed wrong answer is far worse than a
-                            # timeout for anything editing a project. Do not delete it
-                            # either -- the process that asked for it is still waiting.
-                            # Time out instead and let the caller retry into a fresh slot.
                             await asyncio.sleep(FILE_POLL_INTERVAL)
                             continue
-                        # No id at all means a bridge older than the echo, or the
-                        # malformed-JSON path which never decoded an id to echo. Both are
-                        # safe to take: the first is exactly today's behavior, and the
-                        # second hands back an error rather than a plausible answer.
                         try:
                             request_file.unlink(missing_ok=True)
                             response_file.unlink(missing_ok=True)
@@ -561,14 +471,8 @@ def version_tuple(text: str) -> tuple:
     return tuple(parts)
 
 
-# Cached result of the one-time bridge version probe.
 _bridge_check = {"done": False, "error": None, "claims_ok": False}
 
-# Slot claiming (PR #10) makes request_N.json briefly visible at zero bytes. Only a
-# bridge from this version on knows to wait that window out instead of answering it
-# with "Malformed request JSON", so claiming stays off until the deployed bridge is
-# known to be at least this. Unknown counts as too old: the fallback is what every
-# bridge before it was built against, so nobody is worse off than they were.
 SLOT_CLAIM_BRIDGE_VERSION = "1.6.6"
 
 _STALE_BRIDGE_HINT = (
@@ -652,7 +556,6 @@ async def ensure_bridge_current() -> Optional[dict]:
         _bridge_check["done"] = True
         return None
 
-    # A bridge older than 1.6.1 has no GetBridgeVersion handler and says so.
     if "Unknown function" in str(result.get("error", "")):
         _bridge_check["error"] = {
             "ok": False,
@@ -661,8 +564,6 @@ async def ensure_bridge_current() -> Optional[dict]:
         }
         return _bridge_check["error"]
 
-    # Timeout, misconfigured directory, REAPER closed: not a version verdict. Say nothing
-    # and let the real call surface its own (already actionable) error.
     return None
 
 
@@ -813,8 +714,6 @@ async def delete_track(track_index: int) -> dict:
     """
     if track_index == -1:
         return {"ok": False, "error": "Cannot delete master track"}
-    # Bridge DeleteTrack handler reads args[1] as the track index; a leading 0 here
-    # meant it always deleted track 0 regardless of track_index. (Fixed.)
     return await reaper_call("DeleteTrack", track_index)
 
 
@@ -961,9 +860,6 @@ async def track_fx_add_by_name(track_index: int, fx_name: str, position: int = -
     Returns:
         Info about the added FX including its index.
     """
-    # TrackFX_AddByName(track, fxname, recFX, instantiate)
-    # instantiate: -1 = end of chain; <= -1000 = insert at (-1000 - position).
-    # Position support from PR #1 (@nuxero).
     instantiate = -1 if position < 0 else (-1000 - position)
     return await reaper_call("TrackFX_AddByName", track_index, fx_name, False, instantiate)
 
@@ -1263,10 +1159,6 @@ async def track_fx_set_param(track_index: int, fx_index: int, param_index: int, 
     return await reaper_call("TrackFX_SetParam", track_index, fx_index, param_index, value)
 
 
-# --- TAKE FX OPERATIONS ---
-# Per-take (item) FX, mirroring the track_fx_* tools using REAPER's TakeFX_* API.
-# Every take is addressed by (track_index, item_index, take_index); the bridge resolves the
-# take pointer via resolve_take(). Added in v1.3.0.
 
 @mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))
 async def take_fx_get_count(track_index: int, item_index: int, take_index: int) -> dict:
@@ -1472,9 +1364,6 @@ async def take_fx_set_param(
     )
 
 
-# --- TAKE MANAGEMENT & COMPING ---
-# Multi-take workflows: list/switch/delete takes, explode/crop, fixed-lane comping.
-# Added in v1.3.0 (Phase B). Action IDs verified against REAPER 7.74.
 
 @mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))
 async def get_takes(track_index: int, item_index: int) -> dict:
@@ -1614,7 +1503,6 @@ async def delete_send(track_index: int, send_index: int) -> dict:
         track_index: Source track index (0-based).
         send_index: Send index (0-based) to delete.
     """
-    # RemoveTrackSend(track, category, sendidx) - category 0 = sends
     return _explain_failure(await reaper_call("RemoveTrackSend", track_index, 0, send_index),
                             f"Track {track_index} has no send with index {send_index}")
 
@@ -1637,7 +1525,6 @@ async def get_track_num_sends(track_index: int) -> dict:
     Get the number of sends from a track.
 
     """
-    # GetTrackNumSends(track, category) - category 0 = sends
     return await reaper_call("GetTrackNumSends", track_index, 0)
 
 
@@ -1652,8 +1539,6 @@ async def set_send_dest_channels(track_index: int, send_index: int, dest_chan: i
                    For sidechain compression, use 2 to route to channels 3-4.
 
     """
-    # SetTrackSendInfo_Value(track, category, send_idx, param_name, value)
-    # category 0 = sends, I_DSTCHAN sets destination channels
     return await reaper_call("SetTrackSendInfo_Value", track_index, 0, send_index, "I_DSTCHAN", dest_chan)
 
 
@@ -1875,7 +1760,6 @@ async def set_cursor_position(position: float) -> dict:
     Args:
         position: Position in seconds from project start.
     """
-    # SetEditCurPos(time, moveview, seekplay)
     return await reaper_call("SetEditCurPos", position, True, False)
 
 
@@ -2087,8 +1971,6 @@ async def create_midi_item(track_index: int, position: float, length: float) -> 
     Returns:
         Object with item info including the new item_index.
     """
-    # Bridge DSL handler resolves the track index; the raw CreateNewMIDIItemInProj API
-    # needs a track pointer and cannot be called through the generic path. (PR #1, @nuxero)
     return await reaper_call("CreateMIDIItem", track_index, position, position + length)
 
 
@@ -2217,16 +2099,390 @@ async def set_midi_note_velocity(
         velocity: New velocity (1-127).
 
     """
-    # Dedicated bridge handler resolves the take and sets only the velocity. The old
-    # raw MIDI_SetNote path passed indices where a take pointer is required and collapsed
-    # its None args, so it never worked.
     return await reaper_call("SetMIDINoteVelocity", track_index, item_index, note_index, velocity)
 
 
-# --- v1.6.0 MIDI UTILITIES (note transforms) ---
+# --- MIDI controller events (1.14.0) ---
 
-# Return Shape H: every key a note carries. Pinned in tests/live/conftest.py because live
-# tests once asserted an effect without ever checking the shape the contract promised.
+CC_SHAPES = ("square", "linear", "slow_start_end", "fast_start", "fast_end", "bezier")
+MIDI_STATUS = {"poly": 0xA0, "cc": 0xB0, "program_change": 0xC0, "pressure": 0xD0, "pitch_bend": 0xE0}
+EVENT_TYPES = {
+    "cc": (MIDI_STATUS["cc"],),
+    "pitch_bend": (MIDI_STATUS["pitch_bend"],),
+    "program_change": (MIDI_STATUS["program_change"],),
+    "aftertouch": (MIDI_STATUS["pressure"], MIDI_STATUS["poly"]),
+}
+EVENT_VALUE_KEYS = {
+    "cc": {"cc", "value"},
+    "pitch_bend": {"semitones"},
+    "program_change": {"program", "bank_msb", "bank_lsb"},
+    "aftertouch": {"pressure", "pitch"},
+}
+EVENT_REQUIRED_KEYS = {
+    "cc": ("cc", "value"),
+    "pitch_bend": ("semitones",),
+    "program_change": ("program",),
+    "aftertouch": ("pressure",),
+}
+EVENT_FIELDS = ("index", "type", "beat", "time", "channel", "cc", "value", "semitones", "program",
+                "pressure", "pitch", "shape", "tension", "selected", "muted")
+BANK_MSB_CC = 0
+BANK_LSB_CC = 32
+BEND_CENTER = 8192
+BEND_MAX = 16383
+
+
+def _number(name, value, low, high, whole=True):
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+        raise ValueError(f"{name} must be a number")
+    if not low <= value <= high or (whole and value != int(value)):
+        kind = "a whole number " if whole else ""
+        raise ValueError(f"{name} must be {kind}from {low:g} to {high:g} (got {value:g})")
+    return int(value) if whole else float(value)
+
+
+def _event_beat(name, beat):
+    if isinstance(beat, bool) or not isinstance(beat, (int, float)) or not math.isfinite(beat) or beat < 0:
+        raise ValueError(f"{name} must be 0 or later, counted from the item start (got {beat!r})")
+    return float(beat)
+
+
+def _bend_range(bend_range):
+    if isinstance(bend_range, bool) or not isinstance(bend_range, (int, float)) \
+            or not math.isfinite(bend_range) or bend_range <= 0:
+        raise ValueError("bend_range must be more than 0 semitones")
+    return float(bend_range)
+
+
+def _shape_number(shape):
+    if shape not in CC_SHAPES:
+        raise ValueError(f"shape must be one of {', '.join(CC_SHAPES)} (got {shape!r})")
+    return CC_SHAPES.index(shape)
+
+
+def _wire_events(event, bend_range=2.0):
+    kind = event.get("type")
+    if kind not in EVENT_VALUE_KEYS:
+        raise ValueError(f"type must be one of {', '.join(EVENT_VALUE_KEYS)} (got {kind!r})")
+    unknown = set(event) - EVENT_VALUE_KEYS[kind] - {"type", "beat", "channel", "shape", "tension"}
+    if unknown:
+        raise ValueError(f"unknown key for {kind}: {', '.join(sorted(map(str, unknown)))}")
+    missing = [k for k in ("beat", *EVENT_REQUIRED_KEYS[kind]) if event.get(k) is None]
+    if missing:
+        raise ValueError(f"{kind} needs {', '.join(missing)}")
+    shape = event.get("shape") or "square"
+    common = {"beat": _event_beat("beat", event["beat"]),
+              "channel": _number("channel", event.get("channel") or 0, 0, 15),
+              "shape": _shape_number(shape),
+              "tension": _number("tension", event.get("tension") or 0, -1, 1, whole=False)}
+
+    def wire(status, m2, m3):
+        return {"status": MIDI_STATUS[status], "m2": m2, "m3": m3, **common}
+
+    if kind == "cc":
+        return [wire("cc", _number("cc", event["cc"], 0, 127), _number("value", event["value"], 0, 127))]
+    if kind == "pitch_bend":
+        limit = _bend_range(bend_range)
+        semitones = _number("semitones", event["semitones"], -limit, limit, whole=False)
+        raw = min(math.floor(semitones / limit * BEND_CENTER + 0.5) + BEND_CENTER, BEND_MAX)
+        return [wire("pitch_bend", raw % 128, raw // 128)]
+    if kind == "aftertouch":
+        pressure = _number("pressure", event["pressure"], 0, 127)
+        if event.get("pitch") is None:
+            return [wire("pressure", pressure, 0)]
+        return [wire("poly", _number("pitch", event["pitch"], 0, 127), pressure)]
+    if shape != "square":
+        raise ValueError("a program change has no shape")
+    out = [wire("cc", number, _number(name, event[name], 0, 127))
+           for name, number in (("bank_msb", BANK_MSB_CC), ("bank_lsb", BANK_LSB_CC))
+           if event.get(name) is not None]
+    return [*out, wire("program_change", _number("program", event["program"], 0, 127), 0)]
+
+
+def _named_event(raw, bend_range=2.0):
+    status, m2, m3 = raw["status"], raw["m2"], raw["m3"]
+    event = {"index": raw["index"], "beat": raw["beat"], "time": raw["time"], "channel": raw["channel"]}
+    if status == MIDI_STATUS["cc"]:
+        event.update(type="cc", cc=m2, value=m3)
+    elif status == MIDI_STATUS["pitch_bend"]:
+        event.update(type="pitch_bend",
+                     semitones=round((m3 * 128 + m2 - BEND_CENTER) / BEND_CENTER * bend_range, 3))
+    elif status == MIDI_STATUS["program_change"]:
+        event.update(type="program_change", program=m2)
+    elif status == MIDI_STATUS["pressure"]:
+        event.update(type="aftertouch", pressure=m2)
+    else:
+        event.update(type="aftertouch", pressure=m3, pitch=m2)
+    if event["type"] != "program_change":
+        shape = raw.get("shape") or 0
+        event["shape"] = CC_SHAPES[shape] if shape < len(CC_SHAPES) else shape
+        if raw.get("tension") is not None:
+            event["tension"] = raw["tension"]
+    event.update(selected=raw["selected"], muted=raw["muted"])
+    return event
+
+
+def _shape_events(res, bend_range=2.0, fields=None):
+    if not isinstance(res, dict) or "events" not in res:
+        return res
+    res["events"] = [_named_event(e, bend_range) for e in res["events"] or []]
+    if fields:
+        wanted = {f for f in fields if f in EVENT_FIELDS}
+        unknown = [f for f in fields if f not in EVENT_FIELDS]
+        if unknown:
+            res["fields_ignored"] = unknown
+        if wanted:
+            res["events"] = [{k: v for k, v in e.items() if k in wanted} for e in res["events"]]
+    return res
+
+
+def _midi_item_problem(track_index, item_index):
+    if track_index < 0 or item_index < 0:
+        return {"ok": False, "error": "track_index and item_index must be >= 0"}
+    return None
+
+
+async def _add_events(track_index, item_index, events, replace=True, bend_range=2.0, span=False):
+    problem = _midi_item_problem(track_index, item_index)
+    if problem:
+        return problem
+    try:
+        wire = [w for event in events for w in _wire_events(event, bend_range)]
+    except ValueError as exc:
+        return {"ok": False, "error": str(exc)}
+    if span and wire[0]["beat"] >= wire[-1]["beat"]:
+        return {"ok": False, "error": "end_beat must be later than start_beat"}
+    return _shape_events(await reaper_call("AddMIDIEvents", track_index, item_index, wire, bool(replace), span),
+                         bend_range)
+
+
+def _event_filter(type, cc, channel, start_beat, end_beat):
+    if type != "all" and type not in EVENT_TYPES:
+        raise ValueError(f"type must be all or one of {', '.join(EVENT_TYPES)} (got {type!r})")
+    filt = {}
+    if type != "all":
+        filt["statuses"] = list(EVENT_TYPES[type])
+    if cc is not None:
+        if type not in ("all", "cc"):
+            raise ValueError("cc only applies to type cc")
+        filt["cc"] = _number("cc", cc, 0, 127)
+    if channel != -1:
+        filt["channel"] = _number("channel", channel, 0, 15)
+    if start_beat is not None:
+        filt["start_beat"] = start_beat
+    if end_beat is not None:
+        filt["end_beat"] = end_beat
+    return filt
+
+
+@mcp.tool(annotations=ToolAnnotations(destructiveHint=False))
+async def add_midi_cc(track_index: int, item_index: int, cc: int, value: int, beat: float,
+                      channel: int = 0, shape: str = "square", replace: bool = True) -> dict:
+    """
+    Add one MIDI CC (controller) event: sustain pedal (cc 64, 127 down, 0 up), mod wheel (1),
+    volume (7), pan (10), expression (11) and so on.
+
+    Args:
+        cc: Controller number (0-127).
+        value: 0-127.
+    """
+    return await _add_events(track_index, item_index, [
+        {"type": "cc", "cc": cc, "value": value, "beat": beat, "channel": channel, "shape": shape}], replace)
+
+
+@mcp.tool(annotations=ToolAnnotations(destructiveHint=False))
+async def add_midi_cc_ramp(track_index: int, item_index: int, cc: int, start_value: int, end_value: int,
+                           start_beat: float, end_beat: float, channel: int = 0, shape: str = "linear",
+                           tension: float = 0.0, replace: bool = True) -> dict:
+    """
+    Move a MIDI CC smoothly from one value to another: a swell, fade or filter sweep. Written as two
+    events joined by a REAPER curve; the last value holds afterward.
+
+    Args:
+        cc: Controller number (0-127).
+        tension: Bezier only, -1 to 1.
+    """
+    ends = {"type": "cc", "cc": cc, "channel": channel}
+    return await _add_events(track_index, item_index, [
+        {**ends, "value": start_value, "beat": start_beat, "shape": shape, "tension": tension},
+        {**ends, "value": end_value, "beat": end_beat}], replace, span=True)
+
+
+@mcp.tool(annotations=ToolAnnotations(destructiveHint=False))
+async def add_pitch_bend(track_index: int, item_index: int, semitones: float, beat: float,
+                         bend_range: float = 2.0, channel: int = 0, shape: str = "square",
+                         replace: bool = True) -> dict:
+    """
+    Add one pitch bend event. It holds until the next one, so add 0 to return to center.
+
+    Args:
+        semitones: Signed, within bend_range.
+    """
+    return await _add_events(track_index, item_index, [
+        {"type": "pitch_bend", "semitones": semitones, "beat": beat, "channel": channel, "shape": shape}],
+        replace, bend_range)
+
+
+@mcp.tool(annotations=ToolAnnotations(destructiveHint=False))
+async def add_pitch_bend_ramp(track_index: int, item_index: int, start_semitones: float, end_semitones: float,
+                              start_beat: float, end_beat: float, bend_range: float = 2.0, channel: int = 0,
+                              shape: str = "linear", tension: float = 0.0, replace: bool = True) -> dict:
+    """
+    Bend the pitch smoothly from one point to another: a scoop, fall or guitar-style bend. The last
+    bend holds afterward, so add_pitch_bend 0 to return to center.
+
+    Args:
+        start_semitones, end_semitones: Signed, within bend_range.
+        tension: Bezier only, -1 to 1.
+    """
+    ends = {"type": "pitch_bend", "channel": channel}
+    return await _add_events(track_index, item_index, [
+        {**ends, "semitones": start_semitones, "beat": start_beat, "shape": shape, "tension": tension},
+        {**ends, "semitones": end_semitones, "beat": end_beat}], replace, bend_range, span=True)
+
+
+@mcp.tool(annotations=ToolAnnotations(destructiveHint=False))
+async def add_program_change(track_index: int, item_index: int, program: int, beat: float = 0.0,
+                             bank_msb: Optional[int] = None, bank_lsb: Optional[int] = None,
+                             channel: int = 0, replace: bool = True) -> dict:
+    """
+    Add a program change, which picks an instrument's sound, with an optional bank select before it.
+
+    Args:
+        program: 0-127. Lists numbered from 1, such as General MIDI's, are one higher.
+        bank_msb, bank_lsb: Bank select, 0-127 (CC 0 and CC 32).
+    """
+    return await _add_events(track_index, item_index, [
+        {"type": "program_change", "program": program, "beat": beat, "bank_msb": bank_msb,
+         "bank_lsb": bank_lsb, "channel": channel}], replace)
+
+
+@mcp.tool(annotations=ToolAnnotations(destructiveHint=False))
+async def add_aftertouch(track_index: int, item_index: int, pressure: int, beat: float,
+                         pitch: Optional[int] = None, channel: int = 0, shape: str = "square",
+                         replace: bool = True) -> dict:
+    """
+    Add an aftertouch event: channel pressure, or poly aftertouch for one note when pitch is given.
+
+    Args:
+        pressure: 0-127.
+        pitch: The note to press (0-127).
+    """
+    return await _add_events(track_index, item_index, [
+        {"type": "aftertouch", "pressure": pressure, "pitch": pitch, "beat": beat, "channel": channel,
+         "shape": shape}], replace)
+
+
+@mcp.tool(annotations=ToolAnnotations(destructiveHint=False))
+async def add_midi_events_batch(track_index: int, item_index: int, events: List[dict],
+                                bend_range: float = 2.0, replace: bool = True) -> dict:
+    """
+    Add many CC, pitch bend, program change and aftertouch events in one call, such as a whole sustain
+    pedal part. Every event is checked first; one bad event means none are added.
+
+    Args:
+        events: Dicts with type, beat and the type's values: cc (cc, value), pitch_bend (semitones),
+            program_change (program, optional bank_msb, bank_lsb), aftertouch (pressure, optional
+            pitch). Optional on each: channel, shape, tension.
+    """
+    for i, event in enumerate(events):
+        try:
+            if not isinstance(event, dict):
+                raise ValueError("must be an object")
+            _wire_events(event, bend_range)
+        except ValueError as exc:
+            return {"ok": False, "error": f"events[{i}]: {exc}", "events_added": 0}
+    if not events:
+        return {"ok": True, "events_added": 0, "replaced": 0, "past_item_end": 0}
+    res = await _add_events(track_index, item_index, events, replace, bend_range)
+    res.pop("events", None)
+    return res
+
+
+@mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))
+async def get_midi_events(track_index: int, item_index: int, type: str = "all", cc: Optional[int] = None,
+                          channel: int = -1, start_beat: Optional[float] = None,
+                          end_beat: Optional[float] = None, bend_range: float = 2.0,
+                          fields: Optional[List[str]] = None) -> dict:
+    """
+    List an item's CC, pitch bend, program change and aftertouch events (notes: get_midi_notes).
+    A bank select is listed as CC 0 and CC 32.
+
+    Args:
+        type: cc, pitch_bend, program_change, aftertouch or all.
+        cc: Only this controller number.
+    """
+    problem = _midi_item_problem(track_index, item_index)
+    if problem:
+        return problem
+    try:
+        filt = _event_filter(type, cc, channel, start_beat, end_beat)
+        limit = _bend_range(bend_range)
+    except ValueError as exc:
+        return {"ok": False, "error": str(exc)}
+    return _shape_events(await reaper_call("GetMIDIEvents", track_index, item_index, filt), limit, fields)
+
+
+@mcp.tool(annotations=ToolAnnotations(destructiveHint=False))
+async def set_midi_event(track_index: int, item_index: int, event_index: int, value: Optional[float] = None,
+                         beat: Optional[float] = None, channel: Optional[int] = None,
+                         shape: Optional[str] = None, tension: Optional[float] = None,
+                         bend_range: float = 2.0, replace: bool = True) -> dict:
+    """
+    Change one event from get_midi_events. Only what you pass changes. Indexes can shift after an edit.
+
+    Args:
+        value: CC value, program or pressure (0-127), or semitones for a pitch bend.
+        tension: Bezier only, -1 to 1.
+    """
+    problem = _midi_item_problem(track_index, item_index)
+    if problem:
+        return problem
+    edits = {}
+    try:
+        limit = _bend_range(bend_range)
+        if value is not None:
+            if isinstance(value, bool) or not math.isfinite(value):
+                raise ValueError("value must be a number")
+            edits.update(value=value, bend_range=limit)
+        if beat is not None:
+            edits["beat"] = _event_beat("beat", beat)
+        if channel is not None:
+            edits["channel"] = _number("channel", channel, 0, 15)
+        if shape is not None:
+            edits["shape"] = _shape_number(shape)
+        if tension is not None:
+            edits["tension"] = _number("tension", tension, -1, 1, whole=False)
+    except ValueError as exc:
+        return {"ok": False, "error": str(exc)}
+    if not edits:
+        return {"ok": False, "error": "Nothing to change: pass value, beat, channel, shape or tension"}
+    return _shape_events(await reaper_call("SetMIDIEvent", track_index, item_index, event_index, edits,
+                                           bool(replace)), limit)
+
+
+@mcp.tool(annotations=ToolAnnotations(destructiveHint=True))
+async def delete_midi_events(track_index: int, item_index: int, type: str, cc: Optional[int] = None,
+                             channel: int = -1, start_beat: Optional[float] = None,
+                             end_beat: Optional[float] = None) -> dict:
+    """
+    Delete the CC, pitch bend, program change or aftertouch events that match. Notes are never touched.
+
+    Args:
+        type: cc, pitch_bend, program_change, aftertouch, or all for every one of them.
+        cc: Only this controller number.
+    """
+    problem = _midi_item_problem(track_index, item_index)
+    if problem:
+        return problem
+    try:
+        filt = _event_filter(type, cc, channel, start_beat, end_beat)
+    except ValueError as exc:
+        return {"ok": False, "error": str(exc)}
+    return await reaper_call("DeleteMIDIEvents", track_index, item_index, filt)
+
+
+
 NOTE_FIELDS = ("index", "pitch", "velocity", "channel", "selected", "muted",
                "start_time", "end_time", "start_beat", "end_beat")
 
@@ -2448,9 +2704,6 @@ async def set_midi_note(
     """
     if track_index < 0 or item_index < 0 or note_index < 0:
         return {"ok": False, "error": "track_index, item_index, note_index must be >= 0"}
-    # The bridge validates these too (valid_pitch / valid_channel / valid_length) and that stays
-    # as defense in depth -- but the docstring promises "out of range -> error, no write", and a
-    # promise the caller can only collect on after a round-trip is a slower promise. Reject here.
     if pitch is not None and not (0 <= pitch <= 127):
         return {"ok": False, "error": "pitch must be 0-127"}
     if channel is not None and not (0 <= channel <= 15):
@@ -2608,8 +2861,6 @@ async def strum_midi_notes(
                              float(spread_beats), direction, float(chord_window_beats), filt), return_notes, fields)
 
 
-# Scale names the bridge's MODE_INTERVALS table accepts (documented here for the tool
-# docstring; the bridge stays the single source of truth and rejects an unknown name).
 _SCALE_MODES = ("major", "minor", "harmonic_minor", "melodic_minor", "dorian", "phrygian",
                 "lydian", "mixolydian", "locrian", "major_pentatonic", "minor_pentatonic",
                 "blues", "whole_tone", "chromatic", "ionian", "aeolian", "natural_minor")
@@ -2760,8 +3011,6 @@ async def stretch_midi_notes(
         return {"ok": False, "error": "channel must be -1 (all) or 0-15"}
     if not (0 <= pitch_low <= 127) or not (0 <= pitch_high <= 127):
         return {"ok": False, "error": "pitch_low and pitch_high must be 0-127"}
-    # one trailing object carries the filter AND pivot_beat: the bridge's note_in_filter reads
-    # only its own 5 keys and ignores the extra, so a second object would buy nothing.
     opts = _midi_note_filter(pitch_low, pitch_high, start_beat, end_beat, channel)
     if pivot_beat is not None:
         opts["pivot_beat"] = float(pivot_beat)
@@ -2824,13 +3073,6 @@ async def legato_midi_notes(
                              float(max_gap_beats), float(length_beats), filt), return_notes, fields)
 
 
-# Offsets are rounded to this many decimals before they cross the wire. Not cosmetic: the
-# bridge's hand-rolled JSON decoder matches numbers with `^%-?%d+%.?%d*$`, which rejects
-# scientific notation -- and a gaussian draw under 1e-4 serializes as e.g. "1.2e-05", decodes
-# to nil, and silently collapses the whole offsets array (a hole breaks Lua's `#`). At sigma
-# 0.02 that is ~0.4% per note, so a 100-note take hits it about a third of the time. Rounding
-# to 1e-4 makes every value a plain decimal; the cost is a tenth of a tick at 960 PPQ, which
-# the bridge's tick rounding discards anyway.
 _WIRE_DECIMALS = 4
 
 
@@ -2884,7 +3126,6 @@ async def humanize_midi_notes(
     if not (0 <= pitch_low <= 127) or not (0 <= pitch_high <= 127):
         return {"ok": False, "error": "pitch_low and pitch_high must be 0-127"}
 
-    # One non-destructive sizing read, then one atomic destructive write.
     read = await reaper_call("GetMIDINotes", track_index, item_index)
     if not read.get("ok"):
         return read
@@ -2894,9 +3135,6 @@ async def humanize_midi_notes(
     t_lim, v_lim = max_sigma * timing, max_sigma * velocity
     timing_offsets, velocity_offsets = [], []
     for _ in range(count):
-        # Draw order is pinned -- timing THEN velocity, for EVERY note including filtered-out
-        # ones and including sigma 0 (gauss still consumes its draw). That keeps the stream,
-        # and so the seed -> note mapping, independent of the filter and of the amounts.
         t = rng.gauss(0.0, timing)
         v = rng.gauss(0.0, velocity)
         timing_offsets.append(round(max(-t_lim, min(t_lim, t)), _WIRE_DECIMALS))
@@ -2907,8 +3145,6 @@ async def humanize_midi_notes(
                              timing_offsets, velocity_offsets, filt), return_notes, fields)
 
 
-# The only v1.6.0 tool that removes notes rather than moving them, so it is the only one
-# carrying destructiveHint -- an MCP client can warn before calling it.
 @mcp.tool(annotations=ToolAnnotations(destructiveHint=True))
 async def remove_overlapping_midi_notes(
     track_index: int,
@@ -2977,11 +3213,6 @@ async def insert_audio_file(track_index: int, file_path: str, position: float) -
     problem = _validate_indices(track_index=track_index)
     if problem:
         return problem
-    # Was reaper_call("InsertMedia", file_path, 0, track_index, position). ReaScript's
-    # InsertMedia(file, mode) takes TWO arguments, so track_index and position fell off
-    # the end and were never sent: the file landed on whatever track happened to be
-    # selected, at the edit cursor, and the tool reported success. The bridge handler
-    # aims the selection and cursor deliberately, then restores both.
     return await reaper_call("InsertAudioFile", track_index, file_path, position)
 
 
@@ -3006,7 +3237,8 @@ async def get_item_info(track_index: int, item_index: int) -> dict:
         Object with item properties (position, length, take info, etc.).
         Audio takes also give source_file (the recorded file, before FX/volume/fades),
         source_offset (file time at item start; plays back from there if reversed),
-        playrate, pitch, reversed, stretch_markers (count), source_offline.
+        playrate, pitch, reversed, stretch_markers (count), source_offline (offline or
+        missing), and loop_start/loop_end (file range repeated) if the item plays past it.
     """
     return await reaper_call("GetItemInfo", track_index, item_index)
 
@@ -3153,11 +3385,6 @@ async def create_project() -> dict:
     has no way to name one either. The removed `name` parameter never took effect.
 
     """
-    # The old `if name:` branch called Main_SaveProject(0, False), which is a plain
-    # Ctrl+S and identical to the save_project tool. On a brand-new untitled project
-    # there is no filename to save to, so REAPER either prompts (a modal that blocks
-    # the bridge's defer loop until a human clicks) or writes somewhere unasked. Both
-    # are unacceptable, so the save is gone regardless of which REAPER does.
     return await reaper_call("Main_OnCommand", 40023, 0)  # File: New project
 
 
@@ -3242,12 +3469,6 @@ async def render_project(
             delay_seconds = max(float(delay.get("ret") or 0), 0.0)
     if delay_seconds > 0:
         await asyncio.sleep(delay_seconds)
-    # None -> -1 sentinels: JSON nulls become Lua nils, which corrupt the bridge's
-    # positional argument handling.
-    # RenderProject blocks the bridge's defer loop for the whole render, and renders run
-    # at roughly realtime, so the 5s transport default reports a timeout for work REAPER
-    # is completing normally (#11). Give this call its own deadline instead of making the
-    # user raise the global one and slow down every dead-bridge diagnosis with it.
     result = await reaper_call(
         "RenderProject",
         output_path,
@@ -3984,7 +4205,6 @@ async def set_track_color(track_index: int, r: int, g: int, b: int) -> dict:
         b: Blue component (0-255).
 
     """
-    # REAPER uses native OS color format
     color = (r | (g << 8) | (b << 16)) | 0x1000000
     return await reaper_call("SetMediaTrackInfo_Value", track_index, "I_CUSTOMCOLOR", color)
 
@@ -4092,11 +4312,9 @@ async def run_action_by_name(action_name: str) -> dict:
     """
     name = action_name.strip()
 
-    # Numeric command-id string: run as a built-in action directly.
     if name.lstrip("-").isdigit():
         return await reaper_call("Main_OnCommand", int(name), 0)
 
-    # Named command: resolve to a numeric id first (0 == not found).
     lookup = await reaper_call("NamedCommandLookup", name)
     cmd_id = lookup.get("ret", 0) or 0
     try:
@@ -4152,15 +4370,8 @@ async def save_fx_preset(track_index: int, fx_index: int, preset_name: str) -> d
     return await reaper_call("TrackFX_SavePreset", track_index, fx_index, preset_name)
 
 
-# --- ReaEQ OPERATIONS ---
-# Dedicated ReaEQ band control. Based on @nuxero's PR #6 (band API, tool surface,
-# and the insight that gain must be written normalized because TrackFX_SetEQParam
-# with isnorm=false does not apply ReaEQ's gain curve). The dB<->normalized curve
-# below was corrected against live REAPER 7.x: ReaEQ's gain is linear in amplitude
-# with unity at norm 0.5 and +12 dB at norm 1.0 (verified exact from -18 to +12 dB).
-# Frequency and Q are passed raw with isnorm=false, which REAPER handles correctly.
 
-_EQ_GAIN_AMP_MAX = 10.0 ** (12.0 / 20.0)  # +12 dB at norm 1.0
+_EQ_GAIN_AMP_MAX = 10.0 ** (12.0 / 20.0)
 
 
 def _db_to_eq_norm(db: float) -> float:
@@ -4254,11 +4465,9 @@ async def set_eq_band(track_index: int, fx_index: int, bandtype: int, bandidx: i
         return await reaper_call("TrackFX_SetEQParam", track_index, fx_index,
                                  bandtype, bandidx, paramtype, value, True)
     if paramtype == 1:
-        # Gain: dB -> normalized via ReaEQ's amplitude curve, written with isnorm=true.
         norm_value = _db_to_eq_norm(value)
         return await reaper_call("TrackFX_SetEQParam", track_index, fx_index,
                                  bandtype, bandidx, paramtype, norm_value, True)
-    # Frequency and Q: REAPER converts these correctly with isnorm=false.
     return await reaper_call("TrackFX_SetEQParam", track_index, fx_index,
                              bandtype, bandidx, paramtype, value, False)
 
@@ -4439,9 +4648,6 @@ async def zoom_to_project() -> dict:
 
 # --- SCHEMA SLIMMING ---
 
-# JSON Schema positions whose values are themselves schemas. We walk these rather than every
-# dict in the tree so that a parameter legitimately named "title" is never mistaken for the
-# "title" annotation and deleted.
 _SCHEMA_CHILD_MAPS = ("properties", "$defs", "definitions", "patternProperties")
 _SCHEMA_CHILD_LISTS = ("anyOf", "oneOf", "allOf", "prefixItems")
 _SCHEMA_CHILD_VALUES = ("items", "additionalProperties", "not", "contains", "propertyNames")
@@ -4518,12 +4724,10 @@ def normalize_tool_descriptions() -> int:
             try:
                 tool.description = cleaned
             except (AttributeError, ValueError):
-                # Frozen model on some SDK versions; the payload is merely larger.
                 return saved
     return saved
 
 
-# Run at import so the savings apply however the server is started.
 _SCHEMA_BYTES_SAVED = slim_tool_schemas()
 _DESCRIPTION_BYTES_SAVED = normalize_tool_descriptions()
 
@@ -5034,8 +5238,6 @@ def main():
         print(USAGE, file=sys.stderr)
         raise SystemExit(2)
 
-    # Refuse to start against a bridge directory that cannot work, rather than creating a
-    # junk folder and timing out against it on every call for the rest of the session.
     if BRIDGE_DIR_PROBLEM:
         print(f"error: {BRIDGE_DIR_PROBLEM}", file=sys.stderr)
         raise SystemExit(1)
@@ -5043,16 +5245,11 @@ def main():
         print(f"error: {ACCESS_PROBLEM}", file=sys.stderr)
         raise SystemExit(1)
 
-    # This process starts its slot counter at 1, so orphans a dead process left in
-    # high slots would otherwise sit in the mailbox forever, and every stale file
-    # taxes the bridge's per-tick directory enumeration.
     swept = sweep_orphaned_responses(BRIDGE_DIR)
     if swept:
         print(f"swept {swept} orphaned bridge response file(s) from {BRIDGE_DIR}",
               file=sys.stderr)
 
-    # stderr, never stdout: stdout carries the MCP JSON-RPC stream. Printing the resolved
-    # directory here is what turns "it just times out" into a one-look diagnosis.
     print(f"twelvetake-reaper-mcp {__version__} | bridge dir: {BRIDGE_DIR}",
           file=sys.stderr)
     for line in access_summary():

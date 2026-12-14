@@ -70,7 +70,7 @@ def test_lookalikes_survive(mailbox):
         "response_7.json.bak",   # backup copy someone made
         "xresponse_1.json",      # prefix mismatch
         "response_a.json",       # non-numeric slot
-        "response_1_2_3.json",   # more underscores than either naming scheme
+        "response_1_2_3.json",
         "notes.txt",
     ):
         f = mailbox / name
@@ -105,7 +105,7 @@ def test_future_mtime_orphan_is_swept(mailbox):
     caught up — leaving the mailbox unbounded exactly when restarts should bound it."""
     orphan = mailbox / "response_21.json"
     orphan.write_text('{"ok": true}')
-    age(orphan, -3600)  # one hour in the FUTURE
+    age(orphan, -3600)
     assert srv.sweep_orphaned_responses(mailbox) == 1
     assert not orphan.exists()
 
@@ -114,7 +114,7 @@ def test_slightly_future_response_survives(mailbox):
     """Ordinary sub-window skew must not eat a response a reader may still claim."""
     inflight = mailbox / "response_22.json"
     inflight.write_text('{"ok": true}')
-    age(inflight, -2)  # 2s ahead: inside the FILE_TIMEOUT + 2s window
+    age(inflight, -2)
     assert srv.sweep_orphaned_responses(mailbox) == 0
     assert inflight.exists()
 
@@ -127,7 +127,7 @@ def test_age_gate_tracks_file_timeout_at_call_time(mailbox, monkeypatch):
     """
     f = mailbox / "response_9.json"
     f.write_text("{}")
-    age(f, 4)  # younger than FILE_TIMEOUT(5) + 2s slack, older than 0 + 2s slack
+    age(f, 4)
     assert srv.sweep_orphaned_responses(mailbox) == 0
     monkeypatch.setattr(srv, "FILE_TIMEOUT", 0.5)
     assert srv.sweep_orphaned_responses(mailbox) == 1

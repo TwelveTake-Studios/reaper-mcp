@@ -42,7 +42,6 @@ def test_version_tuple_orders_correctly():
 
 
 def test_version_tuple_tolerates_suffixes():
-    # A hand-edited bridge might carry "1.6.1-dave" and must not crash the probe.
     assert srv.version_tuple("1.6.1-dave") == (1, 6, 1)
     assert srv.version_tuple("") == (0,)
 
@@ -79,7 +78,6 @@ def test_linux_path_prefers_xdg_config(monkeypatch, tmp_path):
 
 
 def test_linux_falls_back_to_legacy_dotreaper(monkeypatch, tmp_path):
-    # Older and portable installs keep the resource dir at ~/.reaper.
     (tmp_path / ".reaper").mkdir()
     monkeypatch.setattr(srv.sys, "platform", "linux")
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
@@ -121,14 +119,6 @@ def test_file_transport_refuses_a_broken_bridge_dir(monkeypatch):
     assert result == {"ok": False, "error": "bad bridge dir"}
 
 
-# --- what a timeout is allowed to claim -------------------------------------
-#
-# The bridge answers only after the operation finishes, and Main_OnCommand(42230)
-# blocks the whole defer loop for the length of a render, which on a live 7.77 ran
-# at roughly realtime. So a render longer than FILE_TIMEOUT times out on the client
-# while REAPER writes a correct file. The old payload asserted the opposite ("REAPER
-# never answered", check that REAPER is running), which is wrong in exactly the case
-# where the work succeeded.
 
 @pytest.fixture
 def timing_out_mailbox(tmp_path, monkeypatch):
@@ -173,8 +163,6 @@ def test_timeout_still_explains_a_genuinely_dead_bridge(timing_out_mailbox):
 # --- the version handshake --------------------------------------------------
 
 def _fake_dispatch(response):
-    # `timeout` is accepted (and recorded) because reaper_call forwards a per-call
-    # deadline through dispatch since #11; a signature without it fails every caller.
     async def _dispatch(func, args, timeout=None):
         _dispatch.calls.append((func, args))
         _dispatch.timeouts.append(timeout)
@@ -272,7 +260,6 @@ def test_stale_bridge_short_circuits_a_real_tool_call(monkeypatch):
     result = run(srv.reaper_call("DeleteTrack", 0))
     assert result["ok"] is False
     assert "out of date" in result["error"]
-    # Only the probe went out. The DeleteTrack never reached REAPER.
     assert [c[0] for c in fake.calls] == ["GetBridgeVersion"]
 
 
@@ -284,11 +271,6 @@ def test_version_probe_itself_is_not_gated(monkeypatch):
     assert [c[0] for c in fake.calls] == ["GetBridgeVersion"]
 
 
-# --- REAPER_FILE_TIMEOUT ---
-#
-# The bridge answers only after the work finishes, so the deadline has to be raisable:
-# at the 5.0 default any render longer than five seconds reports a failure that did not
-# happen. FILE_TIMEOUT is read at import, so these reload the module.
 
 def _reload_with(monkeypatch, value):
     import importlib
@@ -346,8 +328,8 @@ def test_startup_banner_names_the_bridge_version():
 
 
 @pytest.mark.parametrize("platform", ["win32", "darwin", "linux", "cygwin", "msys"])
-def test_every_platform_requires_the_1_13_0_bridge_with_the_project_file_check(platform):
-    assert srv.min_bridge_version(platform) == "1.13.0"
+def test_every_platform_requires_the_1_14_0_bridge(platform):
+    assert srv.min_bridge_version(platform) == "1.14.0"
 
 
 def test_the_stale_bridge_hint_names_this_server_version():

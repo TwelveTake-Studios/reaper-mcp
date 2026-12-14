@@ -114,8 +114,6 @@ reaper = {{
         return lua.execute(
             f"{setup}\n{scan_block}\n"
             "local pending, responses = scan_mailbox()\n"
-            # pending holds {order, label, name} per entry since the slot-name fix.
-            # The LABEL is joined, not the order, so padding survives into assertions.
             "local labels = {}\n"
             "for i, r in ipairs(pending) do labels[i] = r.label end\n"
             "return table.concat(labels, \",\"), table.concat(responses, \",\"),"
@@ -159,12 +157,12 @@ def test_padded_and_bare_slots_order_deterministically(scan):
 
 def test_responses_and_junk_are_not_requests(scan):
     slots, _, _ = scan(
-        "response_3.json",       # the other half of the mailbox
+        "response_3.json",
         "request_.json",         # no slot number
-        "request_2x.json",       # trailing garbage in the slot
+        "request_2x.json",
         "xrequest_3.json",       # prefix mismatch
         "request_4.json.bak",    # backup copy
-        "REQUEST_5.json",        # wrong case: the server writes lowercase
+        "REQUEST_5.json",
         "notes.txt",
     )
     assert slots == ""
@@ -257,7 +255,7 @@ def test_survives_exactly_at_the_ttl_boundary(reaper_dir):
     d, tick = reaper_dir
     (d / "response_9.json").write_text("{}")
     tick(1000, "response_9.json")
-    tick(1030, "response_9.json")  # 30s elapsed is not YET "longer than" the TTL
+    tick(1030, "response_9.json")
     assert (d / "response_9.json").exists()
 
 
@@ -267,8 +265,8 @@ def test_claimed_responses_are_forgotten(reaper_dir):
     d, tick = reaper_dir
     (d / "response_9.json").write_text("{}")
     tick(1000, "response_9.json")
-    tick(1015)  # claimed: gone from the listing this tick
-    (d / "response_9.json").write_text("{}")  # slot reused, brand-new response
+    tick(1015)
+    (d / "response_9.json").write_text("{}")
     tick(1031, "response_9.json")
     assert (d / "response_9.json").exists(), "fresh response reaped on a stale timestamp"
 

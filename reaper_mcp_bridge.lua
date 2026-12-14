@@ -4,7 +4,7 @@
 -- - All DSL (Domain Specific Language) functions for natural language control
 -- Profile selection is handled by the Python MCP server, not this bridge
 
-local BRIDGE_VERSION = "1.13.0"
+local BRIDGE_VERSION = "1.14.0"
 local BRIDGE_SOURCE = debug and debug.getinfo and debug.getinfo(1, "S").source or ""
 local BRIDGE_PATH = BRIDGE_SOURCE:sub(1, 1) == "@" and BRIDGE_SOURCE:sub(2) or ""
 local INSTANCE_SECTION = "TwelveTake_REAPER_MCP"
@@ -743,12 +743,10 @@ local function FindMarker(name)
     return {ok = true, found = false}
 end
 
--- Where an audio take's samples come from, so the audio can be read from disk.
--- source_file is the recorded file itself, before item/take/track processing.
--- source_offset is the time in that file heard at the item's start; from there the file
--- plays forward at playrate, or backward when reversed. pitch and stretch_markers say what
--- else bends it. source_offline is true while REAPER has the file offline; a reversed
--- take's source_offset is then unknown and left out. MIDI and empty takes have no file.
+-- Audio take source
+
+local LOOP_TOLERANCE_S = 1e-6
+
 local function add_take_source(entry, take)
     if not take or reaper.TakeIsMIDI(take) then
         return entry
@@ -757,10 +755,7 @@ local function add_take_source(entry, take)
     if not source then
         return entry
     end
-    -- Map the take's start offset through each section wrapper (a section or a reversal)
-    -- down to the file: a reversed section counts its time from its own end.
-    local offset = reaper.GetMediaItemTakeInfo_Value(take, "D_STARTOFFS")
-    local reversed = false
+    local base, direction = 0, 1
     local offset_known = true
     local root = source
     local parent = reaper.GetMediaSourceParent and reaper.GetMediaSourceParent(root)
@@ -774,10 +769,10 @@ local function add_take_source(entry, take)
                         section_length = reaper.GetMediaSourceLength(parent) - section_offset
                     end
                     if section_length <= 0 then offset_known = false end
-                    offset = section_offset + section_length - offset
-                    reversed = not reversed
+                    base = section_offset + section_length - base
+                    direction = -direction
                 else
-                    offset = section_offset + offset
+                    base = section_offset + base
                 end
             end
         end
@@ -785,18 +780,32 @@ local function add_take_source(entry, take)
         parent = reaper.GetMediaSourceParent(root)
     end
     local file = reaper.GetMediaSourceFileName(root, "")
-    if file and file ~= "" then
-        entry.source_file = file
+    if not file or file == "" then
+        return entry
     end
+    entry.source_file = file
     if reaper.GetMediaSourceSampleRate(root) <= 0 then
         entry.source_offline = true
     end
-    if offset_known then
-        entry.source_offset = offset
+    local offset = reaper.GetMediaItemTakeInfo_Value(take, "D_STARTOFFS")
+    local rate = reaper.GetMediaItemTakeInfo_Value(take, "D_PLAYRATE")
+    local item = reaper.GetMediaItemTake_Item(take)
+    local source_length = reaper.GetMediaSourceLength(source)
+    if offset_known and source_length > 0 and reaper.GetMediaItemInfo_Value(item, "B_LOOPSRC") == 1 then
+        if offset >= source_length then offset = offset % source_length end
+        local played = offset + reaper.GetMediaItemInfo_Value(item, "D_LENGTH") * rate
+        if played > source_length + LOOP_TOLERANCE_S then
+            local far = base + direction * source_length
+            entry.loop_start = math.min(base, far)
+            entry.loop_end = math.max(base, far)
+        end
     end
-    entry.playrate = reaper.GetMediaItemTakeInfo_Value(take, "D_PLAYRATE")
+    if offset_known then
+        entry.source_offset = base + direction * offset
+    end
+    entry.playrate = rate
     entry.pitch = reaper.GetMediaItemTakeInfo_Value(take, "D_PITCH")
-    entry.reversed = reversed
+    entry.reversed = direction < 0
     entry.stretch_markers = reaper.GetTakeNumStretchMarkers(take)
     return entry
 end
@@ -3483,6 +3492,282 @@ local function FindSilence(track_index, item_index, threshold_db, min_length_s)
 end
 
 DSL_FUNCTIONS.FindSilence = FindSilence
+
+-- MIDI controller events (1.14.0)
+
+do
+    local POLY, CC, PROGRAM, PRESSURE, BEND = 0xA0, 0xB0, 0xC0, 0xD0, 0xE0
+    local BANK_MSB, BANK_LSB = 0, 32
+    local BEND_CENTER, BEND_MAX = 8192, 16383
+    local BEZIER = 5
+
+    local function round(x)
+        return math.floor(x + 0.5)
+    end
+
+    local function event_key(e)
+        if e.status == CC or e.status == POLY then
+            return e.status .. ":" .. e.chan .. ":" .. e.m2
+        end
+        return e.status .. ":" .. e.chan
+    end
+
+    local function spot_key(e)
+        return event_key(e) .. "@" .. round(e.ppq)
+    end
+
+    local function read_events(take)
+        local _, _, count = reaper.MIDI_CountEvts(take)
+        local out = {}
+        for i = 0, count - 1 do
+            local ok, sel, mut, ppq, status, chan, m2, m3 = reaper.MIDI_GetCC(take, i)
+            if ok then
+                local shape, tension = 0, 0
+                if reaper.MIDI_GetCCShape then
+                    local _, s, t = reaper.MIDI_GetCCShape(take, i)
+                    shape, tension = s or 0, t or 0
+                end
+                out[#out + 1] = {index = i, ppq = ppq, status = math.floor(status), chan = math.floor(chan),
+                                 m2 = math.floor(m2), m3 = math.floor(m3), selected = sel, muted = mut,
+                                 shape = math.floor(shape), tension = tension}
+            end
+        end
+        return out
+    end
+
+    local function open_take(track_index, item_index)
+        local take, err = resolve_midi_take(track_index, item_index)
+        if not take then return nil, err end
+        local item = reaper.GetMediaItemTake_Item(take)
+        local ctx = midi_ctx(take, item)
+        if not (ctx.ppq_per_qn and ctx.ppq_per_qn > 0) then
+            return nil, "Could not determine PPQ-per-quarter-note for take"
+        end
+        return take, nil, ctx
+    end
+
+    local function describe(take, ctx, e)
+        local beat = reaper.MIDI_GetProjQNFromPPQPos(take, e.ppq) - ctx.item_start_qn
+        return {index = e.index, status = e.status, channel = e.chan, m2 = e.m2, m3 = e.m3,
+                beat = round(beat * 1e6) / 1e6, time = reaper.MIDI_GetProjTimeFromPPQPos(take, e.ppq),
+                shape = e.shape, tension = e.shape == BEZIER and e.tension or nil,
+                selected = e.selected, muted = e.muted}
+    end
+
+    local function describe_all(take, ctx, events)
+        local out = as_array({})
+        for _, e in ipairs(events) do out[#out + 1] = describe(take, ctx, e) end
+        return out
+    end
+
+    local function matches(e, filt, ctx)
+        if filt.statuses then
+            local found = false
+            for _, s in ipairs(filt.statuses) do found = found or s == e.status end
+            if not found then return false end
+        end
+        if filt.cc and (e.status ~= CC or e.m2 ~= filt.cc) then return false end
+        if filt.channel and e.chan ~= filt.channel then return false end
+        local at = round(e.ppq)
+        if filt.start_beat and at < round(ctx.item_start_ppq + filt.start_beat * ctx.ppq_per_qn) then return false end
+        if filt.end_beat and at > round(ctx.item_start_ppq + filt.end_beat * ctx.ppq_per_qn) then return false end
+        return true
+    end
+
+    local function shapes_missing(shape)
+        if shape and shape ~= 0 and not reaper.MIDI_SetCCShape then
+            return "This version of REAPER does not support CC curves. Update REAPER, or use shape \"square\"."
+        end
+    end
+
+    local function edit_take(take, write)
+        local got, before = reaper.MIDI_GetAllEvts(take, "")
+        local ok, err = pcall(write)
+        if ok then return true end
+        if got then
+            reaper.MIDI_SetAllEvts(take, before)
+            reaper.MIDI_Sort(take)
+        end
+        return false, "REAPER did not accept the events, and the item was left as it was: " .. tostring(err)
+    end
+
+    local function delete_indices(take, indices)
+        table.sort(indices, function(a, b) return a > b end)
+        for _, i in ipairs(indices) do
+            if not reaper.MIDI_DeleteCC(take, i) then error("could not delete event " .. i, 0) end
+        end
+    end
+
+    local function keep_last_at_each_spot(targets)
+        local last, kept = {}, {}
+        for i, t in ipairs(targets) do last[spot_key(t)] = i end
+        for i, t in ipairs(targets) do
+            if last[spot_key(t)] == i then kept[#kept + 1] = t end
+        end
+        return kept
+    end
+
+    local function replaced_by(targets, existing, span)
+        local spots, keys = {}, {}
+        local lo, hi
+        for _, t in ipairs(targets) do
+            local at = round(t.ppq)
+            spots[spot_key(t)] = true
+            keys[event_key(t)] = true
+            lo, hi = math.min(lo or at, at), math.max(hi or at, at)
+            if t.status == PROGRAM then
+                spots[spot_key({status = CC, chan = t.chan, m2 = BANK_MSB, ppq = t.ppq})] = true
+                spots[spot_key({status = CC, chan = t.chan, m2 = BANK_LSB, ppq = t.ppq})] = true
+            end
+        end
+        local doomed = {}
+        for _, e in ipairs(existing) do
+            local at = round(e.ppq)
+            if spots[spot_key(e)] or (span and keys[event_key(e)] and at >= lo and at <= hi) then
+                doomed[#doomed + 1] = e.index
+            end
+        end
+        return doomed
+    end
+
+    function DSL_FUNCTIONS.AddMIDIEvents(track_index, item_index, events, replace, span)
+        local take, err, ctx = open_take(track_index, item_index)
+        if not take then return {ok = false, error = err} end
+        local targets, past_end = {}, 0
+        for _, e in ipairs(events or {}) do
+            local missing = shapes_missing(e.shape)
+            if missing then return {ok = false, error = missing} end
+            targets[#targets + 1] = {status = e.status, chan = e.channel, m2 = e.m2, m3 = e.m3,
+                                     shape = e.shape or 0, tension = e.tension or 0,
+                                     ppq = round(ctx.item_start_ppq + e.beat * ctx.ppq_per_qn)}
+        end
+        local doomed = {}
+        if replace ~= false then
+            targets = keep_last_at_each_spot(targets)
+            doomed = replaced_by(targets, read_events(take), span)
+        end
+        local written = {}
+        local ok, why = edit_take(take, function()
+            reaper.MIDI_DisableSort(take)
+            delete_indices(take, doomed)
+            for _, t in ipairs(targets) do
+                if t.ppq > round(ctx.item_end_ppq) then past_end = past_end + 1 end
+                if not reaper.MIDI_InsertCC(take, false, false, t.ppq, t.status, t.chan, t.m2, t.m3) then
+                    error("an event was refused", 0)
+                end
+            end
+            reaper.MIDI_Sort(take)
+            local at_spot = {}
+            for _, e in ipairs(read_events(take)) do
+                local key = spot_key(e) .. "=" .. e.m2 .. "," .. e.m3
+                at_spot[key] = at_spot[key] or {}
+                table.insert(at_spot[key], e)
+            end
+            for _, t in ipairs(targets) do
+                local e = table.remove(at_spot[spot_key(t) .. "=" .. t.m2 .. "," .. t.m3] or {})
+                if not e then error("an event could not be read back", 0) end
+                if reaper.MIDI_SetCCShape then
+                    reaper.MIDI_SetCCShape(take, e.index, t.shape, t.tension, true)
+                    e.shape, e.tension = t.shape, t.tension
+                end
+                written[#written + 1] = e
+            end
+            reaper.MIDI_Sort(take)
+        end)
+        if not ok then return {ok = false, error = why} end
+        table.sort(written, function(a, b) return a.index < b.index end)
+        return {ok = true, events_added = #targets, replaced = #doomed, past_item_end = past_end,
+                events = describe_all(take, ctx, written)}
+    end
+
+    function DSL_FUNCTIONS.GetMIDIEvents(track_index, item_index, filt)
+        local take, err, ctx = open_take(track_index, item_index)
+        if not take then return {ok = false, error = err} end
+        local found = {}
+        for _, e in ipairs(read_events(take)) do
+            if matches(e, filt or {}, ctx) then found[#found + 1] = e end
+        end
+        return {ok = true, events = describe_all(take, ctx, found)}
+    end
+
+    function DSL_FUNCTIONS.DeleteMIDIEvents(track_index, item_index, filt)
+        local take, err, ctx = open_take(track_index, item_index)
+        if not take then return {ok = false, error = err} end
+        local doomed = {}
+        for _, e in ipairs(read_events(take)) do
+            if matches(e, filt or {}, ctx) then doomed[#doomed + 1] = e.index end
+        end
+        local ok, why = edit_take(take, function()
+            delete_indices(take, doomed)
+            if #doomed > 0 then reaper.MIDI_Sort(take) end
+        end)
+        if not ok then return {ok = false, error = why} end
+        return {ok = true, events_deleted = #doomed}
+    end
+
+    local function apply_value(e, value, bend_range)
+        if e.status == BEND then
+            if math.abs(value) > bend_range then
+                return "value is in semitones for a pitch bend and must be within bend_range (" .. bend_range .. ")"
+            end
+            local raw = math.min(round(value / bend_range * BEND_CENTER) + BEND_CENTER, BEND_MAX)
+            e.m2, e.m3 = raw % 128, math.floor(raw / 128)
+            return
+        end
+        if value ~= math.floor(value) or value < 0 or value > 127 then
+            return "value must be a whole number from 0 to 127"
+        end
+        if e.status == CC or e.status == POLY then e.m3 = math.floor(value) else e.m2 = math.floor(value) end
+    end
+
+    function DSL_FUNCTIONS.SetMIDIEvent(track_index, item_index, event_index, edits, replace)
+        local take, err, ctx = open_take(track_index, item_index)
+        if not take then return {ok = false, error = err} end
+        local events = read_events(take)
+        local e
+        for _, candidate in ipairs(events) do
+            if candidate.index == event_index then e = candidate end
+        end
+        if not e then
+            return {ok = false, error = "No event at index " .. tostring(event_index) .. " (the item has " .. #events .. ")"}
+        end
+        if edits.value then
+            local bad = apply_value(e, edits.value, edits.bend_range)
+            if bad then return {ok = false, error = bad} end
+        end
+        if edits.shape then
+            local bad = e.status == PROGRAM and "A program change has no shape" or shapes_missing(edits.shape)
+            if bad then return {ok = false, error = bad} end
+            e.shape = edits.shape
+        end
+        if edits.tension then e.tension = edits.tension end
+        if edits.channel then e.chan = edits.channel end
+        if edits.beat then e.ppq = round(ctx.item_start_ppq + edits.beat * ctx.ppq_per_qn) end
+        local doomed = {}
+        if replace ~= false and (edits.beat or edits.channel) then
+            for _, other in ipairs(events) do
+                if other ~= e and spot_key(other) == spot_key(e) then doomed[#doomed + 1] = other.index end
+            end
+        end
+        local result
+        local ok, why = edit_take(take, function()
+            if not reaper.MIDI_SetCC(take, e.index, nil, nil, e.ppq, e.status, e.chan, e.m2, e.m3, true) then
+                error("the event was refused", 0)
+            end
+            if reaper.MIDI_SetCCShape then
+                reaper.MIDI_SetCCShape(take, e.index, e.shape, e.tension, true)
+            end
+            delete_indices(take, doomed)
+            reaper.MIDI_Sort(take)
+            for _, now in ipairs(read_events(take)) do
+                if spot_key(now) == spot_key(e) and now.m2 == e.m2 and now.m3 == e.m3 then result = now end
+            end
+        end)
+        if not ok then return {ok = false, error = why} end
+        return {ok = true, replaced = #doomed, past_item_end = e.ppq > round(ctx.item_end_ppq) and 1 or 0,
+                events = describe_all(take, ctx, {result})}
+    end
+end
 
 -- Scan the mailbox with ONE directory enumeration per tick: collect the request
 -- slots that actually have a file on disk, plus every response file present (for

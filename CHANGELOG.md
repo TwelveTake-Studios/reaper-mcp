@@ -5,6 +5,45 @@ All notable changes to TwelveTake REAPER MCP are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.14.0] - 2026-12-13
+
+**This release needs the 1.14.0 bridge. After you update, run
+`uvx twelvetake-reaper-mcp@1.14.0 --install-bridge`, or `twelvetake-reaper-mcp --install-bridge` if
+you installed with pip.** If REAPER is running the 1.7.8 bridge or later, you do not have to do
+anything in REAPER. If you installed the bridge with ReaPack, synchronize your packages instead.
+Until the bridge is updated, every tool answers with what to do.
+
+### Added
+- **MIDI controllers.** Ten tools for the CC, pitch bend, program change and aftertouch events in a
+  MIDI item:
+  - `add_midi_cc`, `add_pitch_bend`, `add_program_change` and `add_aftertouch` each add one event.
+    A program change can carry a bank select, and aftertouch covers channel pressure and poly
+    aftertouch.
+  - `add_midi_cc_ramp` and `add_pitch_bend_ramp` each add a smooth ramp between two values. A ramp is
+    two events joined by a REAPER curve, so you can drag either end in the MIDI editor.
+  - `add_midi_events_batch` adds many events in one call, as one undo step. If any event in the list
+    is invalid, none are added.
+  - `get_midi_events`, `set_midi_event` and `delete_midi_events` list, change and delete these
+    events. They do not affect notes.
+  - By default, a new event replaces an existing one of the same type, channel and beat; for a CC,
+    the controller number must match too. A ramp replaces all matching events between its start and
+    end, and a program change also replaces the bank select at its beat. Pass `replace=False` to keep
+    the existing events.
+  - Pitch bends are given in semitones. Set `bend_range` to match the instrument's pitch bend range
+    (default 2).
+- **Audio file details for items.** `get_item_info`, `get_track_items` and `get_selected_items` now
+  report the active take's audio file as `source_file`, and the position in that file where the item
+  starts as `source_offset`. They also report `playrate`, `pitch`, `reversed` and the number of
+  `stretch_markers`. A client can use these to read the recording itself. `source_offline` marks a
+  file that is offline or missing. When an item loops its source, `loop_start` and `loop_end` give
+  the part of the file that repeats.
+  *(Contributed by Artem Kolos, [@tipharez-allmighty](https://github.com/tipharez-allmighty), in
+  [PR #30](https://github.com/TwelveTake-Studios/reaper-mcp/pull/30).)*
+
+### Fixed
+- **The package now requires `mcp` 1.21.2 or later.** It accepted versions back to 1.2.0, so the
+  server could fail to start when an older `mcp` was already installed.
+
 ## [1.13.0] - 2026-12-07
 
 **This release needs the 1.13.0 bridge. After you update, run
