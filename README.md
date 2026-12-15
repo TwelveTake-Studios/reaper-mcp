@@ -1,180 +1,164 @@
-# TwelveTake REAPER MCP
+# REAPER MCP
 
-A [TwelveTake Studios](https://twelvetake.com) project.
+By [TwelveTake Studios LLC](https://twelvetake.com)
 
-[![Tools](https://img.shields.io/badge/tools-202-blue)](https://github.com/TwelveTake-Studios/reaper-mcp)
-[![Buy Me a Coffee](https://img.shields.io/badge/Buy%20Me%20a%20Coffee-support-yellow)](https://buymeacoffee.com/twelvetake)
-[![Ko-fi](https://img.shields.io/badge/Ko--fi-support-ff5e5b)](https://ko-fi.com/twelvetake)
+**Mixing, editing and mastering in REAPER, with your AI assistant.**
 
-**[Setup guide, examples and FAQ -> twelvetake.com/tools/reaper-mcp](https://twelvetake.com/tools/reaper-mcp/)**
+REAPER MCP brings your AI assistant into the project you have open in REAPER. Tell it what you want
+to hear, and it makes the changes in your project: levels and effects, parts and edits, and the
+finished master.
 
-Listed in the [MCP Registry](https://registry.modelcontextprotocol.io/) as `mcp-name: com.twelvetake/reaper-mcp`.
+![A song in REAPER with its sections marked, and the rhythm guitars automated by section](https://raw.githubusercontent.com/TwelveTake-Studios/reaper-mcp/main/images/hero.png)
 
-TwelveTake REAPER MCP is a Model Context Protocol server that enables AI assistants to control REAPER for mixing, mastering, MIDI composition and music production.
+*The rhythm guitars sit 3 dB back in each verse and come up 2 dB in each chorus, automated from the
+song's section markers.*
+
+Free and open source. Windows, macOS and Linux. Works with Claude Desktop, Claude Code, the ChatGPT
+desktop app, Codex, Gemini CLI, GitHub Copilot, Cursor and other AI apps that support MCP servers.
+[twelvetake.com/tools/reaper-mcp](https://twelvetake.com/tools/reaper-mcp/)
 
 **Version:** 1.14.2
 
-## Why This Server
+## What It Does
 
-### Workflow tools
+### Mixing
 
-In addition to direct control of REAPER, the server includes workflow tools that complete multi-step production tasks in a single call:
+Tell your assistant what you hear, in your own words. It measures the level and tone of the tracks
+involved, makes the changes, and tells you what it changed, so you can ask for more, less or something different. You never have to name a plugin or
+a setting.
 
-| Tool | What it does for you |
-|------|---------------------|
-| `setup_sidechain_compression()` | Creates send, routes to channels 3-4, configures ReaComp's detector input — complete sidechain setup in one call |
-| `add_mastering_chain()` | Adds ReaEQ → ReaComp → ReaEQ → ReaLimit to master track with proper signal flow |
-| `add_parallel_compression()` | Creates a bus track, sets up the send, adds compressor — NY-style compression ready to blend |
-| `create_bus()` | Creates a submix track and routes your specified tracks through it |
-| `get_project_summary()` | Returns track count, all track names/volumes/pans/FX, markers, regions, tempo, time signature — everything your AI needs in one call |
+- "The vocal gets lost in the chorus."
+- "The kick and the bass are fighting. Clean up the low end."
+- "Spread the backing vocals out wide and tuck them behind the lead."
+- "Use the vocal effects from my last song on this vocal."
 
-### Zero Configuration
+![REAPER's mixer with the drums on one fader, the bass making room for the kick, and a reverb for the vocal](https://raw.githubusercontent.com/TwelveTake-Studios/reaper-mcp/main/images/mixing.png)
 
-- **File-based communication** works immediately — no network setup, no ports to configure
-- **Stock REAPER only**: the bridge is a plain Lua script and the analyzer is a JSFX plugin, so you
-  don't install anything else in REAPER
-- Copy the script, run it, connect your AI assistant
+*The drums share one fader, the bass dips each time the kick hits so the two stay clear, and the
+lead vocal has its own reverb.*
 
-### 202 Tools Covering Real Production Needs
+### Parts and MIDI
 
-- **Full FX control** — add/remove plugins, get/set any parameter by index, manage presets, bypass
-- **FX parameter automation** — automate any plugin knob (flanger depth, filter cutoff, etc.)
-- **Complete routing** — sends, receives, sidechain routing to specific channel pairs
-- **Automation** — create envelopes, add/edit points, set automation modes
-- **MIDI** — create items, add notes individually or in batches, edit velocities
-- **MIDI editing** — transpose, quantize with swing, humanize, snap to a scale, stretch, legato,
-  strum, velocity ramps — each targetable by pitch range, beat window, or channel
-- **MIDI controllers**: add, read, change and delete CC, pitch bend, program change and aftertouch
-  events, and add CC and pitch bend ramps you can reshape in the MIDI editor
-- **Audio items** — import, split, duplicate, fade, position, mute
-- **Markers & regions**: create, rename, delete and jump to them
-- **Session organizing**: move tracks and folders, hide tracks from the arrange view or mixer,
-  set track heights, rename takes and set the project playback rate
-- **Measurement**: loudness, loudness range, true peak, the octave-band spectrum and stereo
-  correlation for the master, a track or an item. It passes the EBU's synthetic compliance signals
-  for loudness, true peak and loudness range.
-- **Undoable edits**: every change the AI makes is one named step in REAPER's undo history
-  ("MCP: delete track"), so Ctrl+Z in REAPER reverses one tool call at a time
+Your assistant writes MIDI parts on request: a bass line that follows your chords, a drum pattern,
+a chord progression. It also reworks what you played. It tightens the timing and keeps the groove,
+moves a part to another key, puts stray notes back in key, makes a part build from soft to loud,
+and adds sustain pedal, pitch bends and swells.
 
-## Requirements
+- "Write a bass line for the verse that follows the piano part."
+- "Tighten the drums, but keep the swing."
+- "Make the piano build through the last chorus."
 
-- REAPER (any recent version; full live suite green through **REAPER 7.86**)
-- Python 3.10+ (for the MCP server)
-- An MCP-compatible AI assistant
+![A keyboard part in REAPER's MIDI editor, played harder chord by chord, with a swell underneath](https://raw.githubusercontent.com/TwelveTake-Studios/reaper-mcp/main/images/midi.png)
 
-## Installation
+*A keyboard part that builds through the chorus: each chord is played harder than the last, with a
+swell in volume underneath.*
 
-### 1. Install the Bridge Script in REAPER
+### Recording
 
-The bridge is a Lua script that runs inside REAPER. The MCP server works on your project
-through it. Install it one of three ways.
+Your assistant sets up a session for you to play into. It names and arms the tracks, sets their
+inputs and monitoring, and adds a click that follows the song's tempo changes.
 
-**Option A: one command, then run it once in REAPER**
+- "Set up four tracks for drums and a click, armed and ready to record."
+- "Add a second guitar track with the same input, and turn monitoring on."
 
-```bash
-uvx twelvetake-reaper-mcp --install-bridge
-```
+![Four drum tracks in REAPER, armed for recording on inputs 1 to 4, above a click track](https://raw.githubusercontent.com/TwelveTake-Studios/reaper-mcp/main/images/recording.png)
 
-That copies `reaper_mcp_bridge.lua` into REAPER's Scripts folder for your platform, and the
-TwelveTake MCP Analyzer, a JSFX plugin that the measurement tools use, into `Effects/TwelveTake`.
-If a different copy of the bridge is already there, it backs that copy up first. It writes nothing
-else, and the server never touches your REAPER installation on its own. Pass a path if REAPER is portable or installed
-somewhere unusual: `--install-bridge "/path/to/REAPER/Scripts"`.
+*Four drum tracks armed on inputs 1 to 4 with monitoring on, and a click that follows the song's
+tempo, ready to record.*
 
-Then load it in REAPER. Open **Actions → Show action list**:
+### Editing
 
-![REAPER's Actions menu with Show action list highlighted](https://raw.githubusercontent.com/TwelveTake-Studios/reaper-mcp/main/images/bridge-actions-menu.png)
+Your assistant edits the recordings in your project. It cuts, moves, trims and fades clips, finds
+the silences in a recording, and plays the take you pick for each part of the song.
 
-Click **New action → Load ReaScript**:
+- "Use the second take for the first verse and the third take for the chorus."
+- "Remove the silence between phrases on the vocal track, with a short fade on each clip."
 
-![The action list with the New action menu open and Load ReaScript highlighted](https://raw.githubusercontent.com/TwelveTake-Studios/reaper-mcp/main/images/bridge-load-reascript.png)
+![Three vocal takes stacked in REAPER, with the second take chosen to play](https://raw.githubusercontent.com/TwelveTake-Studios/reaper-mcp/main/images/editing.png)
 
-Select `reaper_mcp_bridge.lua` in the Scripts folder and click **Open**:
+*Three vocal takes stacked in REAPER, with the second one chosen to play.*
 
-![The Load Script dialog in REAPER's Scripts folder with reaper_mcp_bridge.lua selected](https://raw.githubusercontent.com/TwelveTake-Studios/reaper-mcp/main/images/bridge-load-dialog.png)
+### Mastering and Delivery
 
-The script is now in the action list. Select it and click **Run**:
+Your assistant measures your mix the way streaming services and mastering engineers do: how loud it
+is overall, how high its loudest peaks reach, how much it moves between quiet and loud passages,
+and how it balances lows against highs and left against right. It tells you what it found, makes
+the changes you agree to and renders the finished files.
 
-![The action list filtered to the bridge script, ready to run](https://raw.githubusercontent.com/TwelveTake-Studios/reaper-mcp/main/images/bridge-run.png)
+- "Is this master ready for Spotify? Fix anything that falls short."
+- "Export every song on the album as its own file."
 
-The bridge runs in the background, without opening a window, until you close REAPER. Step 3
-checks that it is working.
+![REAPER's loudness report for a finished master, with the song's sections above the graph](https://raw.githubusercontent.com/TwelveTake-Studios/reaper-mcp/main/images/measurement.png)
 
-Next time, find it by typing `mcp bridge` in the action list's filter box, or have REAPER
-start it for you (below).
+*How loud the finished master plays in each section of the song, and how much its loudness moves
+from verse to chorus.*
 
-**Option B: ReaPack**
+### Song Sections
 
-If you use [ReaPack](https://reapack.com/), open **Extensions → ReaPack → Import repositories**:
+Mark the sections of your song with markers or regions, and name them Verse, Chorus, Bridge or
+Solo. Your assistant uses those names to mix and master by section. You can ask it to raise the
+guitars in each chorus, add reverb to the vocals in the bridge, or compare the loudness of the first
+and last chorus.
 
-![REAPER's Extensions menu with ReaPack's Import repositories highlighted](https://raw.githubusercontent.com/TwelveTake-Studios/reaper-mcp/main/images/reapack-menu.png)
+In REAPER, Shift+M adds a marker at the edit cursor and asks for its name. Your assistant can also
+add the markers for you.
 
-and paste this address:
+## Control and Privacy
 
-```
-https://github.com/TwelveTake-Studios/reaper-mcp/raw/main/index.xml
-```
+- Your assistant works in the project open in REAPER, and you see each change as it makes it.
+- Each change your assistant makes is its own named step in REAPER's undo history, so Ctrl+Z
+  (Cmd+Z on a Mac) takes back one change at a time.
+- You can keep your assistant to the project folders you choose. See
+  [Limiting What Your Assistant Can Reach](#limiting-what-your-assistant-can-reach).
+- REAPER MCP never sends your recordings to your assistant. It sends information about your
+  project, such as track names, settings, MIDI notes and measurements.
+- REAPER MCP makes no internet connections. What your assistant learns about your project goes only
+  to the AI service you use.
 
-![ReaPack's Import repositories dialog with the address pasted in](https://raw.githubusercontent.com/TwelveTake-Studios/reaper-mcp/main/images/reapack-import.png)
+## Testing
 
-Then open **Extensions → ReaPack → Browse packages**, find **TwelveTake REAPER MCP bridge**,
-right-click it, choose **Install**, and click **OK**:
+Every release is tested inside REAPER before it ships. Version 1.14.2 passed 435 checks in
+REAPER 7.86. Its loudness readings are checked against the reference recordings broadcasters use to
+test loudness meters, and they match within the published limits.
 
-![ReaPack's package browser with Install highlighted for the bridge](https://raw.githubusercontent.com/TwelveTake-Studios/reaper-mcp/main/images/reapack-install.png)
+## Getting Started
 
-ReaPack adds the script to the action list and installs the analyzer. Run the script from there
-as in option A.
-
-**Option C: by hand**
-
-1. Copy `reaper_mcp_bridge.lua` to your REAPER Scripts folder:
-   - Windows: `%APPDATA%\REAPER\Scripts\`
-   - macOS: `~/Library/Application Support/REAPER/Scripts/`
-   - Linux: `~/.config/REAPER/Scripts/`
-2. Copy `twelvetake_mcp_analyzer.jsfx` to `Effects/TwelveTake/`, next to that Scripts folder.
-   The measurement tools need it; nothing else does.
-3. Load and run the script as in option A.
-
-#### Start the bridge with REAPER
-
-A script stops when REAPER closes. To have REAPER start the bridge every time it launches:
-
-```bash
-uvx twelvetake-reaper-mcp --install-bridge --autostart
-```
-
-That adds a marked block to `__startup.lua` in REAPER's Scripts folder, backing the file up
-first, and leaves anything else in it alone. `--remove-autostart` takes the block out again.
-If you installed with ReaPack, run `uvx twelvetake-reaper-mcp --autostart` instead; it points
-REAPER at the ReaPack copy.
-
-#### Updating
-
-From 1.7.8 on, an update needs no step inside REAPER:
-
-```bash
-uvx twelvetake-reaper-mcp@latest --install-bridge
-```
-
-The running bridge loads the new script by itself, and the command tells you so, for example:
+You need REAPER and an AI app that supports MCP servers. If your AI app can run commands on your
+computer, copy this request into it:
 
 ```
-The running bridge reloaded itself: 1.7.8 -> 1.7.9.
+Set up the TwelveTake Studios REAPER MCP server for me.
+1. Install uv if it is not installed, so the uvx command is available.
+2. Add an MCP server named "reaper" to your settings that runs:
+   uvx twelvetake-reaper-mcp
+3. Install the REAPER bridge and have REAPER start it at launch:
+   uvx twelvetake-reaper-mcp --install-bridge --autostart
+4. Tell me to restart REAPER and this app, then to ask you how many
+   tracks are in my project.
 ```
 
-With ReaPack, **Extensions → ReaPack → Synchronize packages** fetches the new script. It runs
-the next time the bridge starts, or right away with `uvx twelvetake-reaper-mcp --reload-bridge`. The server also asks a running bridge to reload
-when the bridge is too old for it.
+Your assistant installs REAPER MCP, connects it to REAPER and has REAPER start it each time REAPER
+opens. When your assistant answers with the number of tracks in your project, everything is
+connected.
 
-Updating from 1.7.7 or older needs one last manual step: run the script in REAPER again after
-installing it.
+If your AI app cannot run commands, follow [Manual Installation](#manual-installation).
 
-### 2. Install and Configure the MCP Server
+### Updating
 
-The server is published on PyPI as **`twelvetake-reaper-mcp`**. The simplest path is to let your
-MCP client launch it with [`uvx`](https://docs.astral.sh/uv/) (or `pipx`) — nothing to install by hand.
+Ask your assistant to update REAPER MCP, then restart your AI app. REAPER picks up the new version
+without a restart. If you installed with ReaPack, choose **Extensions > ReaPack > Synchronize
+packages**, then restart your AI app.
 
-Add it to your MCP client's configuration (e.g. `.mcp.json`, or your client's MCP settings):
+## Manual Installation
+
+REAPER MCP has two parts: the server, which your AI app runs, and the bridge, a script that runs
+inside REAPER. The bridge comes with the TwelveTake MCP Analyzer, the plugin your assistant measures
+with.
+
+### Connecting Your AI App
+
+Add REAPER MCP in your AI app's MCP settings, or in its configuration file (for example
+`.mcp.json`):
 
 ```json
 {
@@ -187,112 +171,84 @@ Add it to your MCP client's configuration (e.g. `.mcp.json`, or your client's MC
 }
 ```
 
-> VS Code uses a top-level `servers` key with `"type": "stdio"` instead of `mcpServers`.
+VS Code uses a top-level `servers` key with `"type": "stdio"` in place of `mcpServers`. The app
+starts the server itself through [uv](https://docs.astral.sh/uv/), so there is nothing else to
+install.
 
-To confirm the server starts on its own:
+### Installing the Bridge with ReaPack
 
-```bash
-uvx twelvetake-reaper-mcp
-# or: pipx run twelvetake-reaper-mcp
-```
+If you use [ReaPack](https://reapack.com/), open **Extensions > ReaPack > Import repositories**:
 
-It waits quietly for a client to connect — press Ctrl+C to stop.
+![REAPER's Extensions menu with ReaPack's Import repositories highlighted](https://raw.githubusercontent.com/TwelveTake-Studios/reaper-mcp/main/images/reapack-menu.png)
 
-### 3. Verify
-
-With REAPER open and the bridge running, ask your assistant **"how many tracks are in my project?"** —
-a number back means the server, bridge, and REAPER are all talking.
-
----
-
-### Run from source (for development)
-
-To work on the server itself, run it from a clone instead of from PyPI. Install the dependencies:
-
-```bash
-pip install -r requirements.txt   # or: pip install "mcp>=1.21.2,<2.0"
-```
-
-Point your MCP client at the local script:
-
-```json
-{
-  "mcpServers": {
-    "reaper": {
-      "command": "python",
-      "args": ["path/to/reaper_mcp_server.py"]
-    }
-  }
-}
-```
-
-Then check the connection with:
-
-```bash
-python test_connection.py
-```
-
-#### Nix flake (optional)
-
-If you use [Nix](https://nixos.org/), the repo ships a flake-based dev shell that provides
-Python 3.12 and creates/activates a virtualenv for you:
-
-```bash
-# Enter the dev shell manually
-nix develop
-
-# Or, with direnv, auto-activate on cd:
-direnv allow
-```
-
-Then install the dependencies as usual:
-
-```bash
-pip install -r requirements.txt
-```
-
-This pins the Python version and keeps dependencies isolated from your system.
-
-> **Note:** the `x86_64-linux` dev shell is tested and working. The macOS (Darwin) shells are
-> provided but have **not** been tested — confirmation from a macOS user is welcome.
-
-## How It Communicates
-
-The server and the bridge exchange JSON files in a mailbox directory that the bridge script
-polls from inside REAPER. There is no network configuration and no port to open.
+and paste this address:
 
 ```
-MCP Server                    REAPER Bridge
-    │                              │
-    ├── writes request_N.json ────►│
-    │                              ├── processes request
-    │◄── reads response_N.json ────┤
+https://github.com/TwelveTake-Studios/reaper-mcp/raw/main/index.xml
 ```
 
-**Bridge directory:** REAPER's own `Scripts/mcp_bridge_data`, resolved per platform:
+![ReaPack's Import repositories dialog with the address pasted in](https://raw.githubusercontent.com/TwelveTake-Studios/reaper-mcp/main/images/reapack-import.png)
 
-| Platform | Path |
-|----------|------|
-| Windows | `%APPDATA%\REAPER\Scripts\mcp_bridge_data` |
-| macOS | `~/Library/Application Support/REAPER/Scripts/mcp_bridge_data` |
-| Linux | `~/.config/REAPER/Scripts/mcp_bridge_data` (or `~/.reaper/...` for older installs) |
+Then open **Extensions > ReaPack > Browse packages**, find **TwelveTake REAPER MCP bridge**,
+right-click it, choose **Install**, and click **OK**:
 
-Override with `REAPER_BRIDGE_DIR` for portable installs. The server prints the directory it
-resolved to stderr on startup, and includes it in any timeout error.
+![ReaPack's package browser with Install highlighted for the bridge](https://raw.githubusercontent.com/TwelveTake-Studios/reaper-mcp/main/images/reapack-install.png)
 
-The server makes no network connections. It reads and writes only the bridge directory, and
-everything else happens inside REAPER, with REAPER's own permissions.
+ReaPack adds the bridge to REAPER's action list and installs the analyzer. Run it as described in
+[Running the Bridge](#running-the-bridge).
 
-The HTTP transport that shipped alongside this was removed in v1.7.2. It had been deprecated
-since v1.2.1, and its request parser could never read a POST body, so no call it was handed
-ever reached REAPER. `REAPER_COMM_MODE` no longer does anything.
+### Installing the Bridge by Hand
 
-## Limiting What the Assistant Can Reach
+1. Copy `reaper_mcp_bridge.lua` to your REAPER Scripts folder:
+   - Windows: `%APPDATA%\REAPER\Scripts\`
+   - macOS: `~/Library/Application Support/REAPER/Scripts/`
+   - Linux: `~/.config/REAPER/Scripts/`
+2. Copy `twelvetake_mcp_analyzer.jsfx` to `Effects/TwelveTake/`, next to that Scripts folder. Your
+   assistant's measurements need it; nothing else does.
+3. Load and run the bridge as described below.
 
-By default the assistant can work in any project REAPER opens and give any file path to the
-tools that open, import or render. To hold it to approved folders, set
-`REAPER_MCP_ALLOWED_PATHS` in your MCP client's configuration for this server, with the folders
-separated by `;` on Windows and `:` on macOS and Linux:
+### Running the Bridge
+
+Open **Actions > Show action list**:
+
+![REAPER's Actions menu with Show action list highlighted](https://raw.githubusercontent.com/TwelveTake-Studios/reaper-mcp/main/images/bridge-actions-menu.png)
+
+Click **New action > Load ReaScript**:
+
+![The action list with the New action menu open and Load ReaScript highlighted](https://raw.githubusercontent.com/TwelveTake-Studios/reaper-mcp/main/images/bridge-load-reascript.png)
+
+Select `reaper_mcp_bridge.lua` in the Scripts folder and click **Open**:
+
+![The Load Script dialog in REAPER's Scripts folder with reaper_mcp_bridge.lua selected](https://raw.githubusercontent.com/TwelveTake-Studios/reaper-mcp/main/images/bridge-load-dialog.png)
+
+The bridge is now in the action list. Select it and click **Run**:
+
+![The action list filtered to the bridge script, ready to run](https://raw.githubusercontent.com/TwelveTake-Studios/reaper-mcp/main/images/bridge-run.png)
+
+The bridge runs in the background, without a window, until you close REAPER. Next time, type
+`mcp bridge` in the action list's filter box to find it. To have REAPER start it every time it
+opens, ask your assistant to run `uvx twelvetake-reaper-mcp --autostart`, or
+`uvx twelvetake-reaper-mcp --install-bridge --autostart` if you did not install with ReaPack. It
+adds a marked block to `__startup.lua` in REAPER's Scripts folder, backs the file up first and
+leaves the rest of it alone. `--remove-autostart` takes the block out again.
+
+Then ask your assistant how many tracks are in your project. A number back means everything is
+connected.
+
+### Updating by Hand
+
+Run `uvx twelvetake-reaper-mcp@latest --install-bridge`, then restart your AI app. The bridge
+running in REAPER loads the new script by itself and the command reports it, for example
+`The running bridge reloaded itself: 1.14.1 -> 1.14.2.` Your AI app starts the newest server the
+next time it launches. After a ReaPack sync, the server asks the running bridge to reload when the
+bridge is older than the server; `uvx twelvetake-reaper-mcp --reload-bridge` does it at once.
+
+## Limiting What Your Assistant Can Reach
+
+By default your assistant can work in any project REAPER opens, and can open, import and render
+files anywhere your user account can. To keep it to the folders you choose, ask your assistant to
+limit REAPER MCP to them, or set `REAPER_MCP_ALLOWED_PATHS` yourself in your AI app's settings for
+this server. Separate folders with `;` on Windows and `:` on macOS and Linux:
 
 ```json
 "env": {
@@ -303,91 +259,80 @@ separated by `;` on Windows and `:` on macOS and Linux:
 With it set:
 
 - Every tool is refused unless the project open in REAPER is saved inside one of the folders.
-  `open_project` still works, so the assistant can open an approved project.
-- The file paths given to `open_project`, `insert_audio_file`, `render_project`,
-  `render_region`, `get_project_file_fx` and `import_fx_from_project` must be full paths inside
-  one of the folders. Symbolic links are followed.
+  `open_project` still works, so your assistant can open an approved project.
+- The file paths given to `open_project`, `insert_audio_file`, `render_project`, `render_region`,
+  `get_project_file_fx` and `import_fx_from_project` must be full paths inside one of the folders.
+  Symbolic links are followed.
 - `run_action` and `run_action_by_name` are refused, because a REAPER action can open, save or
   render any file. Set `REAPER_MCP_ALLOW_ACTIONS=1` to allow them.
 - A project that has never been saved can still be worked on. Set `REAPER_MCP_ALLOW_UNSAVED=0` to
   refuse it, and `create_project` with it.
 
-To remove tools from the list the assistant sees, set `REAPER_MCP_DISABLED_TOOLS` to their names,
-separated by commas. It works with or without folder limits.
+To take tools away from your assistant, set `REAPER_MCP_DISABLED_TOOLS` to their names, separated
+by commas. It works with or without folder limits.
 
-When the server starts, it prints the limits in force to stderr, which most MCP clients keep in
-their server log. `twelvetake-reaper-mcp --show-access` prints the same lines for the settings in
-the shell it runs in. A setting the server cannot read, such as a folder that is not a full path,
-stops it from starting.
+When the server starts, it prints the limits in force, and most AI apps keep that in their server
+log. `twelvetake-reaper-mcp --show-access` prints the same lines. A setting the server cannot read, such
+as a folder that is not a full path, stops it from starting.
 
-These settings govern what the assistant can ask for through this server. They are not an
-operating system sandbox: REAPER itself, and anything else on the computer, can still reach
-every file the user account can. For a hard boundary, also run REAPER under a user account that
-can see only the approved folders.
+These limits govern what your assistant can ask for through REAPER MCP. They are not an operating
+system sandbox: REAPER itself, and anything else on the computer, can still reach every file your
+user account can. For a hard boundary, also run REAPER under a user account that can see only the
+approved folders.
 
-## Quick Start Examples
+## Settings
 
-### Basic Track Operations
-```
-"How many tracks are in my project?"
-"Create a new track called 'Vocals'"
-"Set track 0 volume to -6dB"
-"Mute track 2"
-"Solo the drums track"
-```
+| Setting | Default | What it does |
+|---------|---------|--------------|
+| `REAPER_FILE_TIMEOUT` | `5.0` | Seconds to wait for REAPER to answer a call, except for rendering and measuring. REAPER answers only after the work finishes, so a slow operation such as freezing a track or opening a project can report a timeout while REAPER completes it normally. A higher value also delays the report when the bridge is not running. |
+| `REAPER_RENDER_TIMEOUT` | `600` | Seconds to wait for `render_project`, `measure_loudness` and `measure_spectrum`, which run at roughly real time. Raise it for renders longer than ten minutes. |
+| `REAPER_FX_LOAD_TIMEOUT` | `60` | Seconds to wait for each plugin `import_fx_from_project` loads. Raise it for instruments with large sample libraries. |
+| `REAPER_MCP_ALLOWED_PATHS` | unset (no limit) | Folders your assistant may work in. See [Limiting What Your Assistant Can Reach](#limiting-what-your-assistant-can-reach). |
+| `REAPER_MCP_ALLOW_UNSAVED` | `1` | With folder limits on, `0` refuses work on a project that has never been saved. |
+| `REAPER_MCP_ALLOW_ACTIONS` | `0` | With folder limits on, `1` allows `run_action` and `run_action_by_name`. |
+| `REAPER_MCP_DISABLED_TOOLS` | unset (none) | Comma-separated tool names the server does not offer. |
+| `REAPER_BRIDGE_DIR` | REAPER's `Scripts/mcp_bridge_data` | The folder the server and the bridge exchange requests through. Set it for a portable REAPER. |
+| `REAPER_MCP_DEBUG` | unset | Set to `1` before launching REAPER to see the bridge's start message and a console line for every call. |
 
-### Mixing
-```
-"Add ReaComp to the bass track"
-"Set up sidechain compression from the kick to the bass"
-"Create a drum bus and route tracks 0-3 to it"
-"Add a mastering chain to the master track"
-```
+## Troubleshooting
 
-### Mixing by Song Section
-Mark the sections of your song, such as Verse, Chorus, Bridge and Solo, with markers or regions, and
-the assistant can mix and master by section. In REAPER, Shift+M adds a marker at the edit cursor and
-asks for its name.
-```
-"Bring the rhythm guitars up 1.5 dB in each chorus"
-"Add more reverb to the vocals in the bridge"
-"Compare the loudness of the first and last chorus"
-"Render the solo to D:/Output/solo.wav"
-```
+### Your assistant cannot reach REAPER
 
-### FX and Parameters
-```
-"What plugins are on track 0?"
-"Get the parameters for the compressor on track 1"
-"Set the threshold to -20dB"
-"Bypass the EQ on the vocal track"
-```
+1. Make sure REAPER is open.
+2. Make sure the bridge is running: type `mcp bridge` in REAPER's action list filter box and run it,
+   or have REAPER start it each time it opens (see [Running the Bridge](#running-the-bridge)).
+3. The error your assistant receives names the folder the server is waiting on. If REAPER is
+   portable, set `REAPER_BRIDGE_DIR` to the `Scripts/mcp_bridge_data` folder inside it.
 
-### MIDI Composition
-```
-"Create a 4-bar MIDI item on track 0"
-"Add a C major chord at the start"
-"Get all the notes in the MIDI item"
-"Set the velocity of note 0 to 100"
-```
+### The bridge will not load
 
-### Transport and Navigation
-```
-"Play the project"
-"Stop playback"
-"Set the cursor to 30 seconds"
-"Add a marker called 'Chorus' at the current position"
-```
+Install it with `uvx twelvetake-reaper-mcp --install-bridge`, then load and run it from REAPER's
+action list. REAPER runs the installed copy in its Scripts folder, not one in a download or a clone.
 
-### Project Management
-```
-"What's the project tempo?"
-"Set the tempo to 120 BPM"
-"Save the project"
-"Render to D:/Output/mix.wav"
-```
+### A long operation reports a timeout
+
+REAPER may still be finishing it. Raise `REAPER_FILE_TIMEOUT`, or `REAPER_RENDER_TIMEOUT` for long
+renders and measurements.
+
+## Support
+
+For help with REAPER MCP, send a request through the
+[TwelveTake Studios helpdesk](https://help.twelvetake.com/new?product=reaper-mcp). Include:
+
+- Your REAPER version, from **Help > About REAPER** (on a Mac, **REAPER > About REAPER**).
+- Your REAPER MCP version. Ask your assistant to run `uvx twelvetake-reaper-mcp --version`.
+- How you installed REAPER MCP: through your assistant, with ReaPack, or by hand.
+- Your AI app and its version.
+- Your computer's operating system and its version.
+- What you asked your assistant, and its reply, word for word, including any error message.
+- Whether the same thing happens in a new, empty project.
+
+To report a problem in the code or to contribute, use
+[GitHub issues](https://github.com/TwelveTake-Studios/reaper-mcp/issues).
 
 ## Tool Reference
+
+Your assistant chooses these tools itself. This list is for AI assistants and developers.
 
 ### Track Operations (26 tools)
 
@@ -558,8 +503,8 @@ Multi-take workflows: list/switch/delete takes, explode/crop, REAPER 7 fixed-lan
 
 ### MIDI Utilities (14 tools)
 
-Editing tools for notes that already exist. Every one takes the same optional filter — a pitch
-range, an onset window in beats from the item start, and a channel — so you can target a phrase
+Editing tools for notes that already exist. Every one takes the same optional filter (a pitch
+range, an onset window in beats from the item start, and a channel), so you can target a phrase
 without selecting anything by hand. Timing is in beats, pitch in semitones. Each is one undo step.
 
 | Tool | Description |
@@ -693,15 +638,19 @@ instrument, or bends land on the wrong pitch.
 | `measure_spectrum(track, item, start, end)` | Octave-band levels, spectral centroid, tilt, stereo correlation, side-to-mid, balance |
 | `find_silence(track, item, threshold_db, min_length_s)` | Quiet stretches of an item, or of every audio item on a track, in project seconds with edges measured to the sample |
 
-Both measure the master mix unless you give them a track or an item. The loudness figures come
+`measure_loudness` and `measure_spectrum` measure the master mix unless you give them a track or an item. The loudness figures come
 from REAPER's own loudness measurement. True peak, the spectrum and the stereo figures come from the
 TwelveTake MCP Analyzer, which `--install-bridge` installs and the ReaPack package includes.
+
+The release tests check these measurements against the EBU's test signals: Tech 3341 cases 1 to 5 for integrated
+loudness and 15 to 19 for true peak, and Tech 3342 cases 1 to 4 for loudness range, within the
+published tolerances.
 
 ### Mixing Helpers (6 tools)
 
 | Tool | Description |
 |------|-------------|
-| `add_mastering_chain()` | Add EQ→Comp→EQ→Limiter to master |
+| `add_mastering_chain()` | Add ReaEQ, ReaComp, ReaEQ and ReaLimit to master |
 | `add_parallel_compression(track, db)` | Set up NY compression |
 | `create_bus(name, tracks, keep_direct?)` | Route tracks through a new submix bus; `keep_direct` makes it a parallel bus |
 | `add_eq(track)` | Add ReaEQ |
@@ -723,11 +672,11 @@ TwelveTake MCP Analyzer, which `--install-bridge` installs and the ReaPack packa
 - **Master track:** Use index `-1`
 
 ```
-"Set the master track volume to -3dB"  → track_index = -1
-"Mute track 1"                          → track_index = 1 (second track)
+"Set the master track volume to -3dB"  -> track_index = -1
+"Mute track 1"                          -> track_index = 1 (second track)
 ```
 
-## Common Plugin Names
+## Stock Plugin Names
 
 Use these names with `track_fx_add_by_name()`:
 
@@ -742,60 +691,85 @@ Use these names with `track_fx_add_by_name()`:
 
 Third-party plugins use their full name as shown in REAPER's FX browser.
 
-## Troubleshooting
+## Development
 
-### "Cannot connect to REAPER"
-1. Ensure REAPER is running
-2. Ensure the bridge script is running: start it from the action list (type `mcp bridge` in the
-   filter box)
-3. Verify the bridge directory exists
+### How It Works
 
-### "Track not found"
-- Track indices are 0-based
-- Use `-1` for master track
-- Check track count with `get_track_count()`
+The server and the bridge exchange JSON files in a folder that the bridge checks from inside REAPER.
+There is no network configuration and no port to open. The server reads and writes only that
+folder, and everything else happens inside REAPER, with REAPER's own permissions.
 
-### Bridge script won't load
-- Deploy it with `twelvetake-reaper-mcp --install-bridge`, then load and run it from
-  REAPER's action list. REAPER runs the deployed copy, not the one in a clone.
+```
+MCP Server                    REAPER Bridge
+    |                              |
+    |-- writes request_N.json ---->|
+    |                              |-- processes request
+    |<-- reads response_N.json ----|
+```
 
-### Slow response
-- File-based mode has ~50ms latency per call
-- Batch operations when possible (e.g., `add_midi_notes_batch`)
+The folder is REAPER's own `Scripts/mcp_bridge_data`:
 
-## Environment Variables
+| Platform | Path |
+|----------|------|
+| Windows | `%APPDATA%\REAPER\Scripts\mcp_bridge_data` |
+| macOS | `~/Library/Application Support/REAPER/Scripts/mcp_bridge_data` |
+| Linux | `~/.config/REAPER/Scripts/mcp_bridge_data` (or `~/.reaper/...` for older installs) |
 
-| Variable | Default | Description |
-|----------|---------|-------------|
-| `REAPER_BRIDGE_DIR` | REAPER's `Scripts/mcp_bridge_data`, resolved per platform | File bridge directory |
-| `REAPER_FILE_TIMEOUT` | `5.0` | Seconds to wait for the bridge to answer a call, except for the render and measurement tools below. The bridge answers only after the work finishes, so a slow operation such as freezing a track or opening a project can report a timeout while REAPER completes it normally. A higher value also delays the report when the bridge is not running. |
-| `REAPER_RENDER_TIMEOUT` | `600` | Seconds to wait for `render_project`, `measure_loudness` and `measure_spectrum`, which run at roughly realtime. Raise it for renders longer than ten minutes. |
-| `REAPER_FX_LOAD_TIMEOUT` | `60` | Seconds to wait for each FX `import_fx_from_project` loads. Raise it for instruments with large sample libraries. |
-| `REAPER_MCP_ALLOWED_PATHS` | unset (no limit) | Folders the assistant may work in. See [Limiting What the Assistant Can Reach](#limiting-what-the-assistant-can-reach). |
-| `REAPER_MCP_ALLOW_UNSAVED` | `1` | With folder limits on, `0` refuses work on a project that has never been saved. |
-| `REAPER_MCP_ALLOW_ACTIONS` | `0` | With folder limits on, `1` allows `run_action` and `run_action_by_name`. |
-| `REAPER_MCP_DISABLED_TOOLS` | unset (none) | Comma-separated tool names the server does not offer. |
-| `REAPER_MCP_DEBUG` | unset | Set to `1` before launching REAPER to see the bridge's start message and a console line for every call |
+The server prints the folder it uses when it starts, and includes it in any timeout error.
 
-## Contributing
+### Running from Source
 
-See [CONTRIBUTING.md](CONTRIBUTING.md). Read the first section before writing a patch: this
-repo is published from a private working repo through an explicit allowlist, so PRs are ported
-by hand rather than merged, and it is better to know that up front. A well-diagnosed issue is
-worth as much here as a patch and costs you far less.
+To work on the server itself, run it from a clone. Install the dependencies (Python 3.10 or later):
 
-## Contributors
+```bash
+pip install -r requirements.txt
+```
 
-People outside the project whose work is in this software are listed in
-[CONTRIBUTORS.md](CONTRIBUTORS.md), including several whose diagnoses shipped before anyone
-here thought to look for them.
+Point your MCP client at the local script:
+
+```json
+{
+  "mcpServers": {
+    "reaper": {
+      "command": "python",
+      "args": ["path/to/reaper_mcp_server.py"]
+    }
+  }
+}
+```
+
+Then check the connection with `python test_connection.py`.
+
+The repo also has a Nix flake with a development shell that provides Python 3.12 and a virtual
+environment: run `nix develop`, or `direnv allow` to enter it on `cd`. The `x86_64-linux` shell is
+tested. The macOS shells are provided but untested.
+
+### Contributing
+
+See [CONTRIBUTING.md](https://github.com/TwelveTake-Studios/reaper-mcp/blob/main/CONTRIBUTING.md)
+before you write a patch. This repository is published from a private development repository, so
+pull requests are ported by hand rather than merged, and contributors are credited on the published
+commit. A well-diagnosed issue helps as much as a patch.
+
+People outside TwelveTake Studios whose work is in REAPER MCP are listed in
+[CONTRIBUTORS.md](https://github.com/TwelveTake-Studios/reaper-mcp/blob/main/CONTRIBUTORS.md).
+
+### MCP Registry
+
+REAPER MCP is listed in the [MCP Registry](https://registry.modelcontextprotocol.io/) as
+mcp-name: com.twelvetake/reaper-mcp
 
 ## License
 
-MIT License - see [LICENSE](LICENSE)
+REAPER MCP is free and open source under the
+[MIT License](https://github.com/TwelveTake-Studios/reaper-mcp/blob/main/LICENSE). You can support
+its development through [Buy Me a Coffee](https://buymeacoffee.com/twelvetake) or
+[Ko-fi](https://ko-fi.com/twelvetake).
+
+REAPER is a trademark of Cockos Incorporated. REAPER MCP is a product of TwelveTake Studios LLC and
+is not affiliated with or endorsed by Cockos Incorporated.
 
 ---
 
 **TwelveTake Studios LLC**
-Website: [twelvetake.com](https://twelvetake.com)
-Contact: contact@twelvetake.com
+[twelvetake.com](https://twelvetake.com) | contact@twelvetake.com

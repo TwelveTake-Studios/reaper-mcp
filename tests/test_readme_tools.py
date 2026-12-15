@@ -28,8 +28,3 @@ def test_the_reference_lists_every_tool_once(tool_names):
 @pytest.mark.parametrize("title, count, rows", SECTIONS, ids=[s[0] for s in SECTIONS])
 def test_each_section_heading_counts_its_rows(title, count, rows):
     assert count == len(rows), f"'{title} ({count} tools)' lists {len(rows)}"
-
-
-def test_the_badge_and_headline_carry_the_tool_count(tool_names):
-    assert f"badge/tools-{len(tool_names)}-blue" in README
-    assert f"### {len(tool_names)} Tools Covering" in README
