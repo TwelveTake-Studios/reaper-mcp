@@ -89,7 +89,7 @@ def test_take_fx_get_count_marshaling(reaper):
 
 def test_take_fx_add_by_name_marshaling(reaper):
     run(srv.take_fx_add_by_name(0, 1, 2, "ReaEQ"))
-    assert reaper.last == ("TakeFX_AddByName", [0, 1, 2, "ReaEQ"])
+    assert reaper.last == ("TakeFX_AddByName", [0, 1, 2, "ReaEQ", True])
 
 
 def test_take_fx_get_param_marshaling(reaper):
@@ -216,11 +216,11 @@ def test_get_track_peak_handler(reaper):
 
 def test_track_fx_add_by_name_position(reaper):
     run(srv.track_fx_add_by_name(0, "ReaEQ"))
-    assert reaper.last == ("TrackFX_AddByName", [0, "ReaEQ", False, -1])
+    assert reaper.last == ("TrackFX_AddByName", [0, "ReaEQ", False, -1, True])
     run(srv.track_fx_add_by_name(0, "ReaEQ", position=0))
-    assert reaper.last == ("TrackFX_AddByName", [0, "ReaEQ", False, -1000])
+    assert reaper.last == ("TrackFX_AddByName", [0, "ReaEQ", False, -1000, True])
     run(srv.track_fx_add_by_name(0, "ReaEQ", position=2))
-    assert reaper.last == ("TrackFX_AddByName", [0, "ReaEQ", False, -1002])
+    assert reaper.last == ("TrackFX_AddByName", [0, "ReaEQ", False, -1002, True])
 
 
 def test_track_fx_move(reaper):
@@ -946,9 +946,9 @@ def test_parallel_compression_starts_the_compressor_at_factory_settings(reaper):
 
 @pytest.mark.parametrize("tool, name", [(srv.add_eq, "ReaEQ"), (srv.add_compressor, "ReaComp"),
                                         (srv.add_limiter, "ReaLimit")])
-def test_the_single_plugin_tools_keep_the_users_default_preset(reaper, tool, name):
+def test_the_single_plugin_tools_start_at_factory_settings(reaper, tool, name):
     run(tool(0))
-    assert reaper.last == ("TrackFX_AddByName", [0, name, False, -1])
+    assert reaper.last == ("TrackFX_AddByName", [0, name, False, -1, True])
 
 
 def test_create_bus_reports_a_failed_rename_instead_of_claiming_success(monkeypatch, batch_through):

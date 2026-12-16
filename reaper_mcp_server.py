@@ -11,7 +11,7 @@ Author: TwelveTake Studios LLC
 License: MIT
 """
 
-__version__ = "1.14.2"
+__version__ = "1.14.3"
 
 import os
 import asyncio
@@ -118,7 +118,7 @@ BRIDGE_DIR = Path(os.getenv("REAPER_BRIDGE_DIR") or default_bridge_dir())
 BRIDGE_DIR_PROBLEM = bridge_dir_problem(BRIDGE_DIR)
 
 def min_bridge_version(platform: str = sys.platform) -> str:
-    return "1.14.2"
+    return "1.14.3"
 
 
 MIN_BRIDGE_VERSION = min_bridge_version()
@@ -858,7 +858,7 @@ async def track_fx_get_list(track_index: int) -> dict:
 @mcp.tool(annotations=ToolAnnotations(destructiveHint=False))
 async def track_fx_add_by_name(track_index: int, fx_name: str, position: int = -1) -> dict:
     """
-    Add an FX plugin to a track by name.
+    Add an FX plugin to a track by name. It starts at the plugin's factory settings, not a default preset the user saved in REAPER.
 
     Args:
         fx_name: Name of the FX plugin to add (e.g., "ReaEQ", "ReaComp", "ReaLimit").
@@ -870,7 +870,7 @@ async def track_fx_add_by_name(track_index: int, fx_name: str, position: int = -
         Info about the added FX including its index.
     """
     instantiate = -1 if position < 0 else (-1000 - position)
-    return await reaper_call("TrackFX_AddByName", track_index, fx_name, False, instantiate)
+    return await reaper_call("TrackFX_AddByName", track_index, fx_name, False, instantiate, True)
 
 
 @mcp.tool(annotations=ToolAnnotations(destructiveHint=False, idempotentHint=True))
@@ -1217,7 +1217,7 @@ async def take_fx_add_by_name(
     track_index: int, item_index: int, take_index: int, fx_name: str
 ) -> dict:
     """
-    Add an FX plugin to a take by name.
+    Add an FX plugin to a take by name. It starts at the plugin's factory settings, not a default preset the user saved in REAPER.
 
     Args:
         fx_name: Name of the FX plugin to add (e.g., "ReaEQ", "ReaComp"). Use the exact
@@ -1229,7 +1229,7 @@ async def take_fx_add_by_name(
     err = _validate_indices(track_index=track_index, item_index=item_index, take_index=take_index)
     if err:
         return err
-    return await reaper_call("TakeFX_AddByName", track_index, item_index, take_index, fx_name)
+    return await reaper_call("TakeFX_AddByName", track_index, item_index, take_index, fx_name, True)
 
 
 @mcp.tool(annotations=ToolAnnotations(destructiveHint=True))
@@ -1966,34 +1966,34 @@ async def create_bus(name: str, source_track_indices: list[int], keep_direct: bo
 @mcp.tool(annotations=ToolAnnotations(destructiveHint=False))
 async def add_eq(track_index: int) -> dict:
     """
-    Add ReaEQ to a track. It loads the user's default preset if REAPER has one saved.
+    Add ReaEQ to a track. It starts at factory settings, not a default preset the user saved in REAPER.
 
     Returns:
         Object with fx_index.
     """
-    return await reaper_call("TrackFX_AddByName", track_index, "ReaEQ", False, -1)
+    return await reaper_call("TrackFX_AddByName", track_index, "ReaEQ", False, -1, True)
 
 
 @mcp.tool(annotations=ToolAnnotations(destructiveHint=False))
 async def add_compressor(track_index: int) -> dict:
     """
-    Add ReaComp to a track. It loads the user's default preset if REAPER has one saved.
+    Add ReaComp to a track. It starts at factory settings, not a default preset the user saved in REAPER.
 
     Returns:
         Object with fx_index.
     """
-    return await reaper_call("TrackFX_AddByName", track_index, "ReaComp", False, -1)
+    return await reaper_call("TrackFX_AddByName", track_index, "ReaComp", False, -1, True)
 
 
 @mcp.tool(annotations=ToolAnnotations(destructiveHint=False))
 async def add_limiter(track_index: int) -> dict:
     """
-    Add ReaLimit (brickwall limiter) to a track. It loads the user's default preset if REAPER has one saved.
+    Add ReaLimit (brickwall limiter) to a track. It starts at factory settings, not a default preset the user saved in REAPER.
 
     Returns:
         Object with fx_index.
     """
-    return await reaper_call("TrackFX_AddByName", track_index, "ReaLimit", False, -1)
+    return await reaper_call("TrackFX_AddByName", track_index, "ReaLimit", False, -1, True)
 
 
 # --- MIDI OPERATIONS ---
@@ -4568,7 +4568,8 @@ async def set_eq_band_enabled(track_index: int, fx_index: int, bandtype: int,
 @mcp.tool(annotations=ToolAnnotations(destructiveHint=False))
 async def find_eq(track_index: int, instantiate: bool = False) -> dict:
     """
-    Find ReaEQ on a track, optionally adding it if absent.
+    Find ReaEQ on a track, optionally adding it if absent. A ReaEQ it adds starts at factory settings,
+    not a default preset the user saved in REAPER.
 
     Args:
         instantiate: If True and ReaEQ is not present, add it.

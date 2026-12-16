@@ -17,7 +17,7 @@ Free and open source. Windows, macOS and Linux. Works with Claude Desktop, Claud
 desktop app, Codex, Gemini CLI, GitHub Copilot, Cursor and other AI apps that support MCP servers.
 [twelvetake.com/tools/reaper-mcp](https://twelvetake.com/tools/reaper-mcp/)
 
-**Version:** 1.14.2
+**Version:** 1.14.3
 
 ## What It Does
 
@@ -117,7 +117,7 @@ add the markers for you.
 
 ## Testing
 
-Every release is tested inside REAPER before it ships. Version 1.14.2 passed 435 checks in
+Every release is tested inside REAPER before it ships. Version 1.14.3 passed 443 checks in
 REAPER 7.86. Its loudness readings are checked against the reference recordings broadcasters use to
 test loudness meters, and they match within the published limits.
 
@@ -239,7 +239,7 @@ connected.
 
 Run `uvx twelvetake-reaper-mcp@latest --install-bridge`, then restart your AI app. The bridge
 running in REAPER loads the new script by itself and the command reports it, for example
-`The running bridge reloaded itself: 1.14.1 -> 1.14.2.` Your AI app starts the newest server the
+`The running bridge reloaded itself: 1.14.2 -> 1.14.3.` Your AI app starts the newest server the
 next time it launches. After a ReaPack sync, the server asks the running bridge to reload when the
 bridge is older than the server; `uvx twelvetake-reaper-mcp --reload-bridge` does it at once.
 

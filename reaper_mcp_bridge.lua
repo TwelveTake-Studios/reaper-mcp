@@ -4,7 +4,7 @@
 -- - All DSL (Domain Specific Language) functions for natural language control
 -- Profile selection is handled by the Python MCP server, not this bridge
 
-local BRIDGE_VERSION = "1.14.2"
+local BRIDGE_VERSION = "1.14.3"
 local BRIDGE_SOURCE = debug and debug.getinfo and debug.getinfo(1, "S").source or ""
 local BRIDGE_PATH = BRIDGE_SOURCE:sub(1, 1) == "@" and BRIDGE_SOURCE:sub(2) or ""
 local INSTANCE_SECTION = "TwelveTake_REAPER_MCP"
@@ -2695,7 +2695,9 @@ local function RenderProject(path, start_t, end_t, tail, overwrite, skip_postpro
     local prev_end      = reaper.GetSetProjectInfo(0, "RENDER_ENDPOS", 0, false)
     local prev_delay    = reaper.GetSetProjectInfo(0, "RENDER_DELAY", 0, false)
     local prev_post     = reaper.GetSetProjectInfo(0, "RENDER_NORMALIZE", 0, false)
+    local prev_addtoproj = reaper.GetSetProjectInfo(0, "RENDER_ADDTOPROJ", 0, false)
     local function restore_render_settings()
+        reaper.GetSetProjectInfo(0, "RENDER_ADDTOPROJ", prev_addtoproj, true)
         reaper.GetSetProjectInfo_String(0, "RENDER_FILE", prev_file, true)
         reaper.GetSetProjectInfo_String(0, "RENDER_PATTERN", prev_pattern, true)
         reaper.GetSetProjectInfo_String(0, "RENDER_FORMAT", prev_format, true)
@@ -2752,6 +2754,8 @@ local function RenderProject(path, start_t, end_t, tail, overwrite, skip_postpro
     -- master mix, source = master
     local users_render_options = 256 | 512 | 1024 | 2048
     reaper.GetSetProjectInfo(0, "RENDER_SETTINGS", math.floor(prev_settings or 0) & users_render_options, true)
+    local add_to_project, skip_silent = 1, 2
+    reaper.GetSetProjectInfo(0, "RENDER_ADDTOPROJ", math.floor(prev_addtoproj or 0) & ~(add_to_project | skip_silent), true)
     if start_t >= 0 and end_t > start_t then
         reaper.GetSetProjectInfo(0, "RENDER_BOUNDSFLAG", 0, true) -- custom bounds
         reaper.GetSetProjectInfo(0, "RENDER_STARTPOS", start_t, true)
@@ -5326,8 +5330,9 @@ local function dispatch_call(fname, args)
                             end
                             
                             if track then
+                                local count_before = reaper.TrackFX_GetCount(track)
                                 local fx_index = reaper.TrackFX_AddByName(track, args[2], args[3] or false, args[4] or -1)
-                                if args[5] and fx_index >= 0 then
+                                if args[5] and fx_index >= 0 and reaper.TrackFX_GetCount(track) > count_before then
                                     reaper.TrackFX_SetPresetByIndex(track, fx_index, FACTORY_PRESET)
                                 end
                                 response.ok = true
@@ -5754,7 +5759,11 @@ local function dispatch_call(fname, args)
                             end
 
                             if track then
+                                local count_before = reaper.TrackFX_GetCount(track)
                                 response.ret = reaper.TrackFX_GetEQ(track, args[2])
+                                if args[2] and response.ret >= 0 and reaper.TrackFX_GetCount(track) > count_before then
+                                    reaper.TrackFX_SetPresetByIndex(track, response.ret, FACTORY_PRESET)
+                                end
                                 response.ok = true
                             else
                                 response.error = "Track not found"
@@ -6439,8 +6448,11 @@ local function dispatch_call(fname, args)
                         if #args >= 4 then
                             local take, err = resolve_take(args[1], args[2], args[3])
                             if take then
-                                -- TakeFX_AddByName(take, fxname, instantiate); -1 = add to end
+                                local count_before = reaper.TakeFX_GetCount(take)
                                 response.ret = reaper.TakeFX_AddByName(take, args[4], -1)
+                                if args[5] and response.ret >= 0 and reaper.TakeFX_GetCount(take) > count_before then
+                                    reaper.TakeFX_SetPresetByIndex(take, response.ret, FACTORY_PRESET)
+                                end
                                 response.ok = true
                             else
                                 response.error = err

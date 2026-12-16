@@ -5,6 +5,30 @@ All notable changes to TwelveTake REAPER MCP are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.14.3] - 2026-12-16
+
+**This release needs the 1.14.3 bridge. After you update, run
+`uvx twelvetake-reaper-mcp@1.14.3 --install-bridge`, or `twelvetake-reaper-mcp --install-bridge` if
+you installed with pip.** If REAPER is running the 1.7.8 bridge or later, you do not have to do
+anything in REAPER. If you installed the bridge with ReaPack, synchronize your packages instead.
+Until the bridge is updated, every tool answers with what to do.
+
+### Changed
+- **Plugins start at factory settings.** `add_eq`, `add_compressor`, `add_limiter`,
+  `track_fx_add_by_name`, `take_fx_add_by_name` and `find_eq` loaded the default preset saved in
+  REAPER for the plugin, so a saved EQ default could already cut the lows and highs before the
+  assistant set a band. Every plugin the assistant adds now starts at the plugin's factory settings.
+  A plugin already on the track is not changed.
+
+### Fixed
+- **Rendering a range with no sound.** When a project's render settings skip files that are likely
+  silent, rendering a range with no sound opened REAPER's "Nothing to render!" message, and REAPER
+  MCP stopped responding until someone clicked OK. `render_project` and `render_region` now write
+  the file and report that it is silent.
+- **Renders added to the project.** When a project's render settings add rendered files to the
+  project, every render from `render_project` or `render_region` put the file on a new track. Renders
+  no longer change the project. In both cases the project's render settings stay as they were.
+
 ## [1.14.2] - 2026-12-14
 
 **This release needs the 1.14.2 bridge. After you update, run

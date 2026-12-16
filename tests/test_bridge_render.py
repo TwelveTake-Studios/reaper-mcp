@@ -96,7 +96,7 @@ string_settings = {{
 }}
 numeric_settings = {{
     RENDER_SETTINGS = 3, RENDER_BOUNDSFLAG = 2, RENDER_STARTPOS = 10.5, RENDER_ENDPOS = 99.25,
-    RENDER_DELAY = 2.5, RENDER_NORMALIZE = 1024, RENDER_FADEOUT = 3.5,
+    RENDER_DELAY = 2.5, RENDER_NORMALIZE = 1024, RENDER_FADEOUT = 3.5, RENDER_ADDTOPROJ = 7,
 }}
 function all_settings()
     local merged = {{}}
@@ -264,6 +264,20 @@ def test_render_turns_off_the_render_delay_prompt_and_restores_it(render_call, l
     assert out["response"]["ok"] is True, out["response"]
     assert out["during_render"]["RENDER_SETTINGS"] == 2048
     assert out["settings"]["RENDER_SETTINGS"] == DELAY_START | 2048
+    assert out["settings"] == out["initial"]
+
+
+@pytest.mark.parametrize("users", [0, 1, 2, 3, 7])
+def test_render_neither_skips_silence_nor_adds_the_file_to_the_project(render_call, lua_tmp, users):
+    target = (lua_tmp / "mix.wav").as_posix()
+    out = render_call(
+        stub_render_reaper(action_lua=make_file_action(target)),
+        f'RenderProject("{target}", 2, 5, 0, nil)',
+        prelude=f"numeric_settings.RENDER_ADDTOPROJ = {users}\ninitial = all_settings()",
+    )
+    assert out["response"]["ok"] is True, out["response"]
+    assert out["during_render"]["RENDER_ADDTOPROJ"] == users & ~3
+    assert out["settings"]["RENDER_ADDTOPROJ"] == users
     assert out["settings"] == out["initial"]
 
 
