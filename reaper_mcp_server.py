@@ -11,7 +11,7 @@ Author: TwelveTake Studios LLC
 License: MIT
 """
 
-__version__ = "1.14.3"
+__version__ = "1.15.0"
 
 import os
 import asyncio
@@ -118,7 +118,7 @@ BRIDGE_DIR = Path(os.getenv("REAPER_BRIDGE_DIR") or default_bridge_dir())
 BRIDGE_DIR_PROBLEM = bridge_dir_problem(BRIDGE_DIR)
 
 def min_bridge_version(platform: str = sys.platform) -> str:
-    return "1.14.3"
+    return "1.15.0"
 
 
 MIN_BRIDGE_VERSION = min_bridge_version()
@@ -145,6 +145,13 @@ try:
         raise ValueError
 except ValueError:
     FX_LOAD_TIMEOUT = 60.0
+
+try:
+    MEASURE_AUDIBLE_DB = float(os.getenv("REAPER_MEASURE_AUDIBLE_DB", "-60.0"))
+    if not math.isfinite(MEASURE_AUDIBLE_DB):
+        raise ValueError
+except ValueError:
+    MEASURE_AUDIBLE_DB = -60.0
 
 RENDER_DELAY_START = 16 << 16
 SLOW_RENDER_NOTE = (
@@ -310,6 +317,18 @@ def sweep_orphaned_responses(bridge_dir: Path, older_than: Optional[float] = Non
 
 undo_label = contextvars.ContextVar("undo_label", default=None)
 
+_call_locks = {}
+
+
+def _bridge_call_lock() -> asyncio.Lock:
+    loop = asyncio.get_running_loop()
+    lock = _call_locks.get(loop)
+    if lock is None:
+        for stale in [known for known in _call_locks if known.is_closed()]:
+            del _call_locks[stale]
+        lock = _call_locks[loop] = asyncio.Lock()
+    return lock
+
 
 async def reaper_call_file(func: str, args: list, timeout: float = None, calls: list = None) -> dict:
     """Call a REAPER function via file-based bridge.
@@ -318,6 +337,11 @@ async def reaper_call_file(func: str, args: list, timeout: float = None, calls: 
     time rather than bound as a def-time default, because the test fixtures monkeypatch
     the module global and a bound default would stop seeing it.
     """
+    async with _bridge_call_lock():
+        return await _send_and_wait(func, args, timeout, calls)
+
+
+async def _send_and_wait(func: str, args: list, timeout: float, calls: list) -> dict:
     global request_counter
     deadline = FILE_TIMEOUT if timeout is None else timeout
 
@@ -437,6 +461,8 @@ async def reaper_call_file(func: str, args: list, timeout: float = None, calls: 
 
         if timeout is not None and timeout == RENDER_TIMEOUT:
             setting, default = "REAPER_RENDER_TIMEOUT", "600"
+        elif timeout is not None and timeout == max(FILE_TIMEOUT, FX_LOAD_TIMEOUT):
+            setting, default = "REAPER_FX_LOAD_TIMEOUT", "60"
         else:
             setting, default = "REAPER_FILE_TIMEOUT", "5.0"
         return {
@@ -870,7 +896,30 @@ async def track_fx_add_by_name(track_index: int, fx_name: str, position: int = -
         Info about the added FX including its index.
     """
     instantiate = -1 if position < 0 else (-1000 - position)
-    return await reaper_call("TrackFX_AddByName", track_index, fx_name, False, instantiate, True)
+    return await _load_fx(("TrackFX_GetCount", track_index),
+                          ("TrackFX_AddByName", track_index, fx_name, False, instantiate, True),
+                          None if position < 0 else position)
+
+
+def _timed_out(result: dict) -> bool:
+    return not result.get("ok") and "timed out after" in str(result.get("error", ""))
+
+
+async def _load_fx(count_call: tuple, load_call: tuple, position: Optional[int]) -> dict:
+    before = await reaper_call(*count_call)
+    result = await reaper_call(*load_call, timeout=max(FILE_TIMEOUT, FX_LOAD_TIMEOUT))
+    if not _timed_out(result) or not before.get("ok"):
+        return result
+    after = await reaper_call(*count_call, timeout=RENDER_TIMEOUT)
+    if not after.get("ok") or after.get("ret", 0) != before.get("ret", 0) + 1:
+        return result
+    index = before.get("ret", 0) if position is None else min(position, before.get("ret", 0))
+    return {
+        "ok": True,
+        "ret": index,
+        "note": f"The plugin took longer than {max(FILE_TIMEOUT, FX_LOAD_TIMEOUT):g}s to load, "
+                "but it is in the FX chain now. Set REAPER_FX_LOAD_TIMEOUT to wait longer.",
+    }
 
 
 @mcp.tool(annotations=ToolAnnotations(destructiveHint=False, idempotentHint=True))
@@ -927,7 +976,8 @@ async def track_fx_copy_to_track(
     dest_fx = n if position < 0 or position > n else position
 
     result = await reaper_call(
-        "TrackFX_CopyToTrack", src_track_index, fx_index, dest_track_index, dest_fx, move
+        "TrackFX_CopyToTrack", src_track_index, fx_index, dest_track_index, dest_fx, move,
+        timeout=max(FILE_TIMEOUT, FX_LOAD_TIMEOUT),
     )
     if result.get("ok"):
         result["dest_fx_index"] = dest_fx
@@ -1229,7 +1279,8 @@ async def take_fx_add_by_name(
     err = _validate_indices(track_index=track_index, item_index=item_index, take_index=take_index)
     if err:
         return err
-    return await reaper_call("TakeFX_AddByName", track_index, item_index, take_index, fx_name, True)
+    return await _load_fx(("TakeFX_GetCount", track_index, item_index, take_index),
+                          ("TakeFX_AddByName", track_index, item_index, take_index, fx_name, True), None)
 
 
 @mcp.tool(annotations=ToolAnnotations(destructiveHint=True))
@@ -3327,16 +3378,24 @@ async def duplicate_item(track_index: int, item_index: int) -> dict:
 
 
 @mcp.tool(annotations=ToolAnnotations(destructiveHint=False))
-async def split_item(track_index: int, item_index: int, position: float) -> dict:
+async def split_item(track_index: int, item_index: int, position: Optional[float] = None,
+                     positions: Optional[List[float]] = None) -> dict:
     """
-    Split a media item at a position.
+    Split a media item at a position, or at every time in positions in one call.
 
     Args:
         position: Split position in seconds (absolute project time).
 
     Returns:
-        Object with info about both resulting items.
+        Object with info about both resulting items; with positions, items: every piece in order.
     """
+    if (position is None) == (positions is None):
+        return {"ok": False, "error": "Give either position or positions"}
+    if positions is not None:
+        err = _validate_indices(track_index=track_index, item_index=item_index)
+        if err:
+            return err
+        return await reaper_call("SplitItemAt", track_index, item_index, list(positions))
     return await reaper_call("SplitMediaItem", track_index, item_index, position)
 
 
@@ -3364,28 +3423,68 @@ async def set_item_volume(track_index: int, item_index: int, volume_db: float) -
     return await reaper_call("SetMediaItemInfo_Value", track_index, item_index, "D_VOL", db_to_linear(volume_db))
 
 
+FADE_SHAPES = {
+    "linear": (0, 0), "slight_convex": (1, 0), "slight_concave": (2, 1), "sharp_convex": (3, -1),
+    "sharp_concave": (4, 1), "slight_s_curve": (5, 0), "sharp_s_curve": (6, 0),
+}
+
+
+async def _set_item_fade(track_index: int, item_index: int, which: str, length: Optional[float],
+                         shape: Optional[str], curve: Optional[float]) -> dict:
+    if length is None and shape is None and curve is None:
+        return {"ok": False, "error": "Nothing to change: give length, shape or curve"}
+    if length is not None and (not math.isfinite(length) or length < 0):
+        return {"ok": False, "error": f"length must be 0 or more seconds (got {length!r})"}
+    if shape is not None and shape not in FADE_SHAPES:
+        return {"ok": False, "error": f"shape must be one of {', '.join(FADE_SHAPES)} (got {shape!r})"}
+    if curve is not None and (not math.isfinite(curve) or not -1 <= curve <= 1):
+        return {"ok": False, "error": f"curve must be between -1 and 1 (got {curve!r})"}
+    calls = []
+    if length is not None:
+        calls.append(("SetMediaItemInfo_Value", track_index, item_index, f"D_FADE{which}LEN", length))
+    if shape is not None:
+        number, bend = FADE_SHAPES[shape]
+        calls.append(("SetMediaItemInfo_Value", track_index, item_index, f"C_FADE{which}SHAPE", number))
+        if curve is None:
+            curve = bend if which == "IN" else -bend
+    if curve is not None:
+        calls.append(("SetMediaItemInfo_Value", track_index, item_index, f"D_FADE{which}DIR", curve))
+    if len(calls) == 1:
+        return await reaper_call(*calls[0])
+    result = await reaper_batch(*calls)
+    if result.get("ok"):
+        return {"ok": True, "length": length, "shape": shape, "curve": curve}
+    return result
+
+
 @mcp.tool(annotations=ToolAnnotations(destructiveHint=False))
-async def set_item_fade_in(track_index: int, item_index: int, length: float) -> dict:
+async def set_item_fade_in(track_index: int, item_index: int, length: Optional[float] = None,
+                           shape: Optional[str] = None, curve: Optional[float] = None) -> dict:
     """
-    Set the fade-in length of a media item.
+    Set the fade-in of a media item: its length, its shape, or both.
 
     Args:
         length: Fade-in length in seconds.
-
+        shape: linear, slight_convex, slight_concave, sharp_convex, sharp_concave, slight_s_curve or
+            sharp_s_curve, as REAPER's fade menu names them.
+        curve: -1 to 1, bends the shape further.
     """
-    return await reaper_call("SetMediaItemInfo_Value", track_index, item_index, "D_FADEINLEN", length)
+    return await _set_item_fade(track_index, item_index, "IN", length, shape, curve)
 
 
 @mcp.tool(annotations=ToolAnnotations(destructiveHint=False))
-async def set_item_fade_out(track_index: int, item_index: int, length: float) -> dict:
+async def set_item_fade_out(track_index: int, item_index: int, length: Optional[float] = None,
+                           shape: Optional[str] = None, curve: Optional[float] = None) -> dict:
     """
-    Set the fade-out length of a media item.
+    Set the fade-out of a media item: its length, its shape, or both.
 
     Args:
         length: Fade-out length in seconds.
-
+        shape: linear, slight_convex, slight_concave, sharp_convex, sharp_concave, slight_s_curve or
+            sharp_s_curve, as REAPER's fade menu names them.
+        curve: -1 to 1, bends the shape further.
     """
-    return await reaper_call("SetMediaItemInfo_Value", track_index, item_index, "D_FADEOUTLEN", length)
+    return await _set_item_fade(track_index, item_index, "OUT", length, shape, curve)
 
 
 # --- PROJECT OPERATIONS (Extended) ---
@@ -3565,6 +3664,7 @@ def _measure_args(track_index, item_index, start_time, end_time):
         -1 if item_index is None else item_index,
         -1 if start_time is None else start_time,
         -1 if end_time is None else end_time,
+        MEASURE_AUDIBLE_DB,
     ]
 
 
@@ -3617,8 +3717,10 @@ async def measure_loudness(
 
     Returns:
         integrated_lufs, short_term_max_lufs, momentary_max_lufs, loudness_range_lu,
-        sample_peak_dbfs, true_peak_dbtp, samples_over_0dbfs, duration; a note when a
-        figure is approximate or unavailable; missing_files as in render_project.
+        sample_peak_dbfs, true_peak_dbtp, samples_over_0dbfs, duration; audible_seconds, how
+        long the target plays above REAPER_MEASURE_AUDIBLE_DB; silent: true when nothing
+        reaches the output; a note when a figure is approximate or unavailable, or when the
+        target plays for under half the range; missing_files as in render_project.
     """
     return await reaper_call("MeasureLoudness", *_measure_args(track_index, item_index, start_time, end_time),
                              timeout=RENDER_TIMEOUT)
@@ -3636,8 +3738,10 @@ async def measure_spectrum(
     spectral centroid, tilt in dB per octave, stereo correlation overall and below 150 Hz,
     side-to-mid level and left/right balance.
 
-    Same targets and range as measure_loudness. Levels are dBFS with a full-scale sine at 0,
-    as in REAPER. Needs the TwelveTake MCP Analyzer, which --install-bridge installs.
+    Same targets and range as measure_loudness, with its audible_seconds, silent and notes;
+    a note also says when only one channel carries sound, where correlation and balance do
+    not apply. Levels are dBFS with a full-scale sine at 0, as in REAPER. Needs the
+    TwelveTake MCP Analyzer, which --install-bridge installs.
     """
     return await reaper_call("MeasureSpectrum", *_measure_args(track_index, item_index, start_time, end_time),
                              timeout=RENDER_TIMEOUT)
@@ -3674,6 +3778,253 @@ async def render_region(
     )
     result["region"] = {k: region.get(k) for k in ("index", "name", "start", "end")}
     return result
+
+
+# --- MIXING AND EDITING ---
+
+SEND_MODES = ("post-fader", "pre-fx", "post-fx")
+NORMALIZE_TARGETS = ("peak", "true_peak", "rms", "lufs_i", "lufs_m_max", "lufs_s_max")
+RIPPLE_MODES = ("none", "track", "all")
+FX_PARAMS_LIMIT = 100
+
+
+def _fx_location(item_index: Optional[int], take_index: Optional[int]) -> tuple:
+    if item_index is None:
+        return -1, -1
+    return item_index, -1 if take_index is None else take_index
+
+
+@mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))
+async def get_track_sends(track_index: int) -> dict:
+    """
+    Read a track's routing: every send, receive and hardware output.
+
+    Returns:
+        sends: [{send_index, dest_track, dest_name, volume_db, pan, mute, mode, phase_inverted, mono,
+        src_channels, dest_channels}]; receives: the same with receive_index, src_track, src_name;
+        hardware_outputs: [{index, output_channels, volume_db, pan, mute, mode}]. mode is post-fader,
+        pre-fx or post-fx. Channel values are REAPER's, as set_send_source_channels takes them.
+    """
+    if track_index < -1:
+        return {"ok": False, "error": f"track_index must be >= -1 (got {track_index})"}
+    return await reaper_call("GetTrackSends", track_index)
+
+
+@mcp.tool(annotations=ToolAnnotations(destructiveHint=False))
+async def set_send(track_index: int, send_index: int, volume_db: Optional[float] = None,
+                   pan: Optional[float] = None, mute: Optional[bool] = None, mode: Optional[str] = None,
+                   phase_inverted: Optional[bool] = None, mono: Optional[bool] = None) -> dict:
+    """
+    Change a send's settings; settings left out stay as they are.
+
+    Args:
+        pan: -1 (left) to 1 (right).
+        mode: post-fader, pre-fx or post-fx.
+
+    Returns:
+        The send as get_track_sends reports it.
+    """
+    err = _validate_indices(track_index=track_index, send_index=send_index)
+    if err:
+        return err
+    if mode is not None and mode not in SEND_MODES:
+        return {"ok": False, "error": f"mode must be one of {', '.join(SEND_MODES)} (got {mode!r})"}
+    settings = {k: v for k, v in {"volume_db": volume_db, "pan": pan, "mute": mute, "mode": mode,
+                                  "phase_inverted": phase_inverted, "mono": mono}.items() if v is not None}
+    if not settings:
+        return {"ok": False, "error": "Nothing to change: give volume_db, pan, mute, mode, phase_inverted or mono"}
+    return await reaper_call("SetSend", track_index, send_index, settings)
+
+
+@mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))
+async def get_fx_params(track_index: int, fx_index: int, item_index: Optional[int] = None,
+                        take_index: Optional[int] = None, name_contains: Optional[str] = None,
+                        offset: int = 0, limit: int = FX_PARAMS_LIMIT) -> dict:
+    """
+    Read a plugin's controls with their values as the plugin shows them ("-6.0 dB", "4:1", "On").
+    Works for any plugin. Give item_index (and take_index, default the active take) for an FX on
+    an item instead of the track. Instruments can have thousands of controls: filter by name and page
+    with offset and limit.
+
+    Returns:
+        fx_name; params: [{index, name, display, normalized, toggle, steps}] (steps: how many settings
+        a stepped control has); total matching; truncated.
+    """
+    err = _validate_indices(fx_index=fx_index, offset=offset,
+                            **({} if item_index is None else {"item_index": item_index}),
+                            **({} if take_index is None else {"take_index": take_index}))
+    if err:
+        return err
+    if limit < 1:
+        return {"ok": False, "error": f"limit must be at least 1 (got {limit})"}
+    item, take = _fx_location(item_index, take_index)
+    return await reaper_call("GetFXParams", track_index, fx_index, item, take, name_contains or "", offset, limit)
+
+
+@mcp.tool(annotations=ToolAnnotations(destructiveHint=False))
+async def set_fx_param(track_index: int, fx_index: int, param: Union[str, int], value: Union[str, float],
+                       item_index: Optional[int] = None, take_index: Optional[int] = None) -> dict:
+    """
+    Set a plugin control the way the plugin shows it, for any plugin. param is the control's name
+    (or part of it) or its index; value is what the control should read: "-6 dB", "4:1", "120 ms",
+    "Vintage", "On", or a number in the control's own units. The change is read back; a name that
+    matches several controls is refused with the matches listed.
+
+    Returns:
+        param_index, name, display_before, display, normalized, exact (display matches value).
+    """
+    err = _validate_indices(fx_index=fx_index,
+                            **({} if item_index is None else {"item_index": item_index}),
+                            **({} if take_index is None else {"take_index": take_index}))
+    if err:
+        return err
+    if isinstance(value, float) and not math.isfinite(value):
+        return {"ok": False, "error": f"value must be a finite number or text (got {value!r})"}
+    item, take = _fx_location(item_index, take_index)
+    return await reaper_call("SetFXParam", track_index, fx_index, item, take, param, value)
+
+
+@mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))
+async def list_installed_fx(name_contains: Optional[str] = None, kind: Optional[str] = None) -> dict:
+    """
+    List the plugins installed in REAPER, so only ones the user owns are suggested or added. Names
+    are as track_fx_add_by_name takes them.
+
+    Args:
+        kind: VST3, VST, CLAP, JS, AU, LV2, DX or REAPER.
+
+    Returns:
+        plugins: [{name, kind, instrument}]; total.
+    """
+    return await reaper_call("ListInstalledFX", name_contains or "", kind or "")
+
+
+@mcp.tool(annotations=ToolAnnotations(destructiveHint=True))
+async def glue_items(track_index: int, item_indices: List[int]) -> dict:
+    """
+    Glue items on a track into one new item and audio file (take FX included), ignoring the time
+    selection. Gaps between the items become silence in the new file.
+
+    Returns:
+        items: the new item(s) [{item_index, position, length, take_index, file}].
+    """
+    err = _validate_indices(track_index=track_index)
+    if err:
+        return err
+    return await reaper_call("GlueItems", track_index, list(item_indices), timeout=RENDER_TIMEOUT)
+
+
+@mcp.tool(annotations=ToolAnnotations(destructiveHint=False))
+async def reverse_items(track_index: int, item_indices: List[int], reversed: bool = True) -> dict:
+    """
+    Play audio items backwards (reversed=True) or forwards again. Sets the state, so repeating a call
+    changes nothing.
+
+    Returns:
+        items: [{item_index, reversed}]; changed.
+    """
+    err = _validate_indices(track_index=track_index)
+    if err:
+        return err
+    return await reaper_call("ReverseItems", track_index, list(item_indices), reversed)
+
+
+@mcp.tool(annotations=ToolAnnotations(destructiveHint=False))
+async def normalize_items(track_index: int, item_indices: List[int], target: str = "peak",
+                          level_db: float = -1.0, together: bool = False, dry_run: bool = False) -> dict:
+    """
+    Bring audio items to a level by setting their take volume; the audio files are not changed.
+    Measured from the item's audio before item volume, fades and FX.
+
+    Args:
+        target: peak, true_peak, rms, lufs_i (integrated loudness, as streaming services measure),
+            lufs_m_max or lufs_s_max.
+        level_db: dBFS for peak and rms, LUFS for the loudness targets (streaming services play at
+            about -14 LUFS).
+        together: one gain for all, so the loudest reaches level_db and the balance between them stays.
+        dry_run: report the volumes without changing anything.
+
+    Returns:
+        items: [{item_index, take_volume_db_before, take_volume_db}]; applied.
+    """
+    err = _validate_indices(track_index=track_index)
+    if err:
+        return err
+    if target not in NORMALIZE_TARGETS:
+        return {"ok": False, "error": f"target must be one of {', '.join(NORMALIZE_TARGETS)} (got {target!r})"}
+    if not math.isfinite(level_db):
+        return {"ok": False, "error": f"level_db must be a number (got {level_db!r})"}
+    return await reaper_call("NormalizeItems", track_index, list(item_indices), target, level_db, together,
+                             dry_run, timeout=RENDER_TIMEOUT)
+
+
+@mcp.tool(annotations=ToolAnnotations(destructiveHint=False))
+async def set_item_rate(track_index: int, item_index: int, rate: Optional[float] = None,
+                        pitch_semitones: Optional[float] = None, preserve_pitch: Optional[bool] = None,
+                        keep_length: bool = False) -> dict:
+    """
+    Change an audio item's speed and pitch. A rate change also changes the item's length so the same
+    audio plays (0.5 is half speed and twice as long) unless keep_length. preserve_pitch keeps the
+    pitch while the speed changes; pitch_semitones shifts the pitch.
+
+    Returns:
+        rate, pitch_semitones, preserve_pitch, length.
+    """
+    err = _validate_indices(track_index=track_index, item_index=item_index)
+    if err:
+        return err
+    settings = {k: v for k, v in {"rate": rate, "pitch_semitones": pitch_semitones,
+                                  "preserve_pitch": preserve_pitch}.items() if v is not None}
+    if not settings:
+        return {"ok": False, "error": "Nothing to change: give rate, pitch_semitones or preserve_pitch"}
+    settings["keep_length"] = keep_length
+    return await reaper_call("SetItemRate", track_index, item_index, settings)
+
+
+@mcp.tool(annotations=ToolAnnotations(destructiveHint=False))
+async def render_item_fx(track_index: int, item_indices: List[int], include_track_fx: bool = False) -> dict:
+    """
+    Print items' FX into a new active take; the original take stays. By default only the item's own
+    FX; include_track_fx also prints the track's FX, which stay on the track.
+
+    Returns:
+        items: [{item_index, position, length, take_index, file}]; with include_track_fx, a note when
+        the track's FX would now process the audio a second time.
+    """
+    err = _validate_indices(track_index=track_index)
+    if err:
+        return err
+    return await reaper_call("RenderItemFX", track_index, list(item_indices), include_track_fx,
+                             timeout=RENDER_TIMEOUT)
+
+
+@mcp.tool(annotations=ToolAnnotations(destructiveHint=True))
+async def remove_silence(track_index: int, item_index: Optional[int] = None, threshold_db: float = -40,
+                         min_length_s: float = 0.5, padding_s: float = 0.1, fade_s: float = 0.01,
+                         ripple: str = "none") -> dict:
+    """
+    Cut the quiet stretches out of one item or every audio item on a track, as find_silence finds
+    them. padding_s of each quiet stretch is kept next to the sound so breaths and tails survive, and
+    the new edges get fade_s fades. ripple: none leaves gaps; track moves the rest of this track
+    earlier; all moves everything later in the project, markers included, and is refused if another
+    track has audio during a cut. Automation does not move.
+
+    Returns:
+        removed: [{start, end, length}] in the original timeline; removed_s; items_deleted; skipped.
+    """
+    err = _validate_indices(track_index=track_index,
+                            **({} if item_index is None else {"item_index": item_index}))
+    if err:
+        return err
+    if ripple not in RIPPLE_MODES:
+        return {"ok": False, "error": f"ripple must be one of {', '.join(RIPPLE_MODES)} (got {ripple!r})"}
+    if not math.isfinite(min_length_s) or min_length_s < SILENCE_MIN_LENGTH_S:
+        return {"ok": False, "error": f"min_length_s must be at least {SILENCE_MIN_LENGTH_S} seconds (got {min_length_s!r})"}
+    for name, v in (("padding_s", padding_s), ("fade_s", fade_s)):
+        if not math.isfinite(v) or v < 0:
+            return {"ok": False, "error": f"{name} must be 0 or more (got {v!r})"}
+    return await reaper_call("RemoveSilence", track_index, -1 if item_index is None else item_index,
+                             threshold_db, min_length_s, padding_s, fade_s, ripple, timeout=RENDER_TIMEOUT)
 
 
 # --- MARKERS AND REGIONS ---
@@ -4331,10 +4682,49 @@ async def set_track_master_send(track_index: int, enabled: bool) -> dict:
 
 # --- ADVANCED FEATURES ---
 
+def _windows_message_title() -> Optional[str]:
+    import ctypes
+    from ctypes import wintypes
+    user32 = ctypes.windll.user32
+    main = user32.FindWindowW("REAPERwnd", None)
+    if not main or user32.IsWindowEnabled(main):
+        return None
+    found = []
+    GW_OWNER = 4
+
+    @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+    def visit(hwnd, _):
+        if user32.IsWindowVisible(hwnd) and user32.GetWindow(hwnd, GW_OWNER) == main:
+            buf = ctypes.create_unicode_buffer(256)
+            user32.GetWindowTextW(hwnd, buf, 256)
+            found.append(buf.value)
+        return True
+
+    user32.EnumWindows(visit, 0)
+    return found[0] if found else "a REAPER dialog"
+
+
+async def reaper_message_title() -> Optional[str]:
+    if sys.platform == "win32":
+        try:
+            return _windows_message_title()
+        except (OSError, AttributeError):
+            return None
+    state = await reaper_call("MessageOpen")
+    if state.get("ok") and state.get("known") and state.get("open"):
+        return "a REAPER message"
+    return None
+
+
 async def _run_action(command: int) -> dict:
     info = await reaper_call("GetActionInfo", command)
     if not info.get("ok"):
         return info
+    if info.get("closes_project"):
+        title = await reaper_message_title()
+        if title is not None:
+            return {"ok": False, "error": f"REAPER is showing a message ({title!r}). Closing a project while a "
+                    "REAPER message is open can crash REAPER; the message has to be closed first."}
     return await reaper_call("RunAction", command, timeout=RENDER_TIMEOUT if info.get("renders") else None)
 
 
@@ -5031,8 +5421,12 @@ Environment:
   REAPER_BRIDGE_DIR       Override the bridge data directory.
   REAPER_RENDER_TIMEOUT   Seconds to wait for render_project, measure_loudness and
                           measure_spectrum to finish (default 600).
-  REAPER_FX_LOAD_TIMEOUT  Seconds to wait for each FX import_fx_from_project loads
+  REAPER_FX_LOAD_TIMEOUT  Seconds to wait for a plugin to load when one is added or
+                          copied, and for each FX import_fx_from_project loads
                           (default 60).
+  REAPER_MEASURE_AUDIBLE_DB
+                          Level in dBFS above which measure_loudness and
+                          measure_spectrum count a track as playing (default -60).
   REAPER_MCP_ALLOWED_PATHS
                           Folders the assistant may work in, separated by {os.pathsep!r}.
                           When set, every tool is refused unless the open project

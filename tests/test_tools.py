@@ -984,3 +984,56 @@ def test_fx_preset_tools_marshaling(reaper):
     assert reaper.last == ("TrackFX_GetPresetList", [0, 1])
     run(srv.save_fx_preset(0, 1, "My Preset"))
     assert reaper.last == ("TrackFX_SavePreset", [0, 1, "My Preset"])
+
+
+@pytest.mark.parametrize("tool, args", [
+    (srv.track_fx_add_by_name, (0, "Helix")),
+    (srv.take_fx_add_by_name, (0, 0, 0, "Helix")),
+])
+def test_adding_a_plugin_waits_for_it_to_load(reaper, tool, args):
+    run(tool(*args))
+    assert reaper.last_timeout == max(srv.FILE_TIMEOUT, srv.FX_LOAD_TIMEOUT)
+
+
+def test_copying_a_plugin_waits_for_it_to_load(reaper):
+    reaper.response = {"ok": True, "ret": 2}
+    run(srv.track_fx_copy_to_track(0, 0, 1))
+    assert reaper.last[0] == "TrackFX_CopyToTrack"
+    assert reaper.last_timeout == max(srv.FILE_TIMEOUT, srv.FX_LOAD_TIMEOUT)
+
+
+def _slow_loader(monkeypatch, count_after):
+    counts = iter([{"ok": True, "ret": 2}, {"ok": True, "ret": count_after}])
+    calls, timeouts = [], []
+
+    async def fake(func, *args, timeout=None):
+        calls.append(func)
+        timeouts.append(timeout)
+        if func.endswith("_GetCount"):
+            return next(counts)
+        return {"ok": False, "error": f"{func} timed out after 60s"}
+
+    monkeypatch.setattr(srv, "reaper_call", fake)
+    _slow_loader.timeouts = timeouts
+    return calls
+
+
+def test_a_plugin_that_loads_after_the_wait_is_reported_as_added(monkeypatch):
+    calls = _slow_loader(monkeypatch, count_after=3)
+    res = run(srv.track_fx_add_by_name(4, "Helix"))
+    assert _slow_loader.timeouts[-1] == srv.RENDER_TIMEOUT
+    assert res["ok"] is True and res["ret"] == 2
+    assert "REAPER_FX_LOAD_TIMEOUT" in res["note"]
+    assert calls == ["TrackFX_GetCount", "TrackFX_AddByName", "TrackFX_GetCount"]
+
+
+def test_a_plugin_inserted_at_a_position_reports_that_position(monkeypatch):
+    _slow_loader(monkeypatch, count_after=3)
+    res = run(srv.track_fx_add_by_name(4, "Helix", position=0))
+    assert res["ok"] is True and res["ret"] == 0
+
+
+def test_a_plugin_that_never_arrived_still_reports_the_timeout(monkeypatch):
+    _slow_loader(monkeypatch, count_after=2)
+    res = run(srv.take_fx_add_by_name(0, 0, 0, "Helix"))
+    assert res["ok"] is False and "timed out" in res["error"]

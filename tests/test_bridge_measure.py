@@ -70,6 +70,7 @@ local function render_stats(action)
         gmem[2] = 48000; gmem[3] = a.peak; gmem[4] = a.peak; gmem[5] = a.true_peak; gmem[6] = a.true_peak
         gmem[7] = a.sll; gmem[8] = a.srr; gmem[9] = a.slr
         gmem[12] = 3; gmem[13] = 10; gmem[14] = 48000; gmem[15] = 4096; gmem[16] = 1536
+        gmem[18] = a.windows or 0; gmem[19] = a.audible or 0
         local k = math.floor(1000 / (48000 / 4096) + 0.5)
         gmem[1024 + k] = 1e6; gmem[1024 + 2049 + k] = 1e6; gmem[1024 + 2 * 2049 + k] = 1e6
     end
@@ -555,3 +556,47 @@ def test_a_refused_measurement_does_not_touch_the_media(bridge):
     bridge.run("play_state = 1; items[1].source.rate = 0")
     assert bridge("MeasureLoudness", -1, -1, -1, -1)["ok"] is False
     assert bridge.eval("commands") is None
+
+
+def test_loudness_says_how_long_a_track_plays(bridge, before):
+    bridge.run("analyzer_samples.windows = 100; analyzer_samples.audible = 100")
+    res = bridge("MeasureLoudness", 0, -1, -1, -1, -60)
+    assert res["audible_seconds"] == 10.0
+    assert "note" not in res
+
+
+def test_a_track_that_plays_under_half_the_range_is_noted(bridge, before):
+    bridge.run("analyzer_samples.windows = 100; analyzer_samples.audible = 20")
+    res = bridge("MeasureLoudness", 0, -1, -1, -1, -60)
+    assert res["audible_seconds"] == 2.0
+    assert "plays for 2.0 s of the 10.0 s" in res["note"]
+
+
+def test_the_audible_threshold_reaches_the_analyzer(bridge, before):
+    bridge("MeasureLoudness", 0, -1, -1, -1, -40)
+    assert bridge.eval("gmem[20]") == pytest.approx(1e-4)
+    assert bridge.eval("gmem[21]") == pytest.approx(0.1)
+
+
+@pytest.mark.parametrize("func", ["MeasureLoudness", "MeasureSpectrum"])
+def test_a_silent_track_is_reported_as_silent(bridge, before, func):
+    bridge.run("analyzer_samples.peak = 1e-17; analyzer_samples.true_peak = 1e-17")
+    res = bridge(func, 0, -1, -1, -1, -60)
+    assert res["ok"] is True and res["silent"] is True
+    assert "silent" in res["note"]
+    assert "true_peak_dbtp" not in res and "bands" not in res
+    assert state(bridge) == before
+
+
+def test_a_quiet_track_is_not_silent(bridge, before):
+    bridge.run("analyzer_samples.peak = 1e-4; analyzer_samples.true_peak = 1e-4")
+    res = bridge("MeasureLoudness", 0, -1, -1, -1, -60)
+    assert "silent" not in res
+    assert res["true_peak_dbtp"] == pytest.approx(-80.0)
+
+
+def test_a_hard_panned_track_says_why_stereo_figures_are_missing(bridge, before):
+    bridge.run("analyzer_samples.srr = 0; analyzer_samples.slr = 0")
+    res = bridge("MeasureSpectrum", 0, -1, -1, -1, -60)
+    assert "correlation" not in res and "balance_db" not in res
+    assert "Only the left channel" in res["note"]

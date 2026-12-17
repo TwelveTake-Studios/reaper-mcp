@@ -33,6 +33,7 @@ function reset_state() (
   nsamp = 0; pkl = 0; pkr = 0; tpl = 0; tpr = 0;
   sll = 0; srr = 0; slr = 0; sl = 0; sr = 0; overs = 0; frames = 0;
   fpos = 0; filled = 0; since_hop = 0; hpos = 0; hotl = 0; hotr = 0;
+  thr = gmem[20]; wlen = max(1, floor(srate * gmem[21])); wacc = 0; wn = 0; windows = 0; audible = 0;
   memset(FIFOL, 0, N); memset(FIFOR, 0, N);
   memset(HISTL, 0, 2 * T); memset(HISTR, 0, 2 * T);
 );
@@ -41,6 +42,7 @@ function flush() (
   gmem[2] = nsamp; gmem[3] = pkl; gmem[4] = pkr; gmem[5] = tpl; gmem[6] = tpr;
   gmem[7] = sll; gmem[8] = srr; gmem[9] = slr; gmem[10] = sl; gmem[11] = sr;
   gmem[12] = overs; gmem[13] = frames; gmem[14] = srate; gmem[15] = N; gmem[16] = wsum2;
+  gmem[18] = windows; gmem[19] = audible;
 );
 
 function do_frame() local(i k nk idx a b c d lr li rr ri) (
@@ -112,6 +114,8 @@ armed ? (
   ar > pkr ? pkr = ar;
   sll += l * l; srr += r * r; slr += l * r; sl += l; sr += r;
   (al >= 1 || ar >= 1) ? overs += 1;
+  wacc += (l * l + r * r) * 0.5; wn += 1;
+  wn >= wlen ? (windows += 1; wacc / wn > thr ? audible += 1; wacc = 0; wn = 0;);
 
   HISTL[hpos] = l; HISTL[hpos + T] = l;
   HISTR[hpos] = r; HISTR[hpos + T] = r;

@@ -4,7 +4,7 @@
 -- - All DSL (Domain Specific Language) functions for natural language control
 -- Profile selection is handled by the Python MCP server, not this bridge
 
-local BRIDGE_VERSION = "1.14.3"
+local BRIDGE_VERSION = "1.15.0"
 local BRIDGE_SOURCE = debug and debug.getinfo and debug.getinfo(1, "S").source or ""
 local BRIDGE_PATH = BRIDGE_SOURCE:sub(1, 1) == "@" and BRIDGE_SOURCE:sub(2) or ""
 local INSTANCE_SECTION = "TwelveTake_REAPER_MCP"
@@ -858,7 +858,10 @@ do
     end
 
     function GetActionInfo(command)
-        return {ok = true, name = action_name(command), renders = action_renders(command)}
+        local name = action_name(command)
+        local lower = name:lower()
+        return {ok = true, name = name, renders = action_renders(command),
+            closes_project = lower:find("close", 1, true) ~= nil and lower:find("project", 1, true) ~= nil}
     end
 
     function run_action(command)
@@ -2893,6 +2896,7 @@ local ANALYZER_FILES = {
 local ANALYZER_HINT = "Install it with: twelvetake-reaper-mcp --install-bridge (ReaPack users: Extensions > ReaPack > Synchronize packages)"
 local MEASURE_HELPER_NAME = "__twelvetake_measure__"
 local OCTAVE_CENTERS = {31.5, 63, 125, 250, 500, 1000, 2000, 4000, 8000, 16000}
+local audible = {window_s = 0.1, default_db = -60, silent_dbfs = -144}
 
 local function finite(x)
     return type(x) == "number" and x == x and x ~= math.huge and x ~= -math.huge
@@ -2959,6 +2963,8 @@ local function stereo_from_sums(sll, srr, slr)
     if both_audible(sll, srr) then
         out.correlation = slr / math.sqrt(sll * srr)
         out.balance_db = db_power(sll / srr)
+    elseif finite(sll) and finite(srr) and math.max(sll, srr) > 0 then
+        out.only = sll > srr and "left" or "right"
     end
     local mid, side = sll + srr + 2 * slr, sll + srr - 2 * slr
     if finite(mid) and finite(side) and mid > 0 and side > 0 then
@@ -3071,12 +3077,13 @@ local function read_analyzer()
         ran = g(1) == ANALYZER_PROTOCOL, samples = g(2),
         peak = math.max(g(3), g(4)), true_peak = math.max(g(5), g(6)),
         sll = g(7), srr = g(8), slr = g(9), overs = g(12),
+        windows = g(18), audible = g(19), window_s = g(21),
         frames = g(13), srate = g(14), n_fft = n_fft, wsum2 = g(16),
         bins = bins, pl = pl, pr = pr, cross = cross,
     }
 end
 
-local function measure_target(track_index, item_index, start_t, end_t, want_analyzer)
+local function measure_target(track_index, item_index, start_t, end_t, want_analyzer, audible_db)
     local master = reaper.GetMasterTrack(0)
     local track = track_index == -1 and master or reaper.GetTrack(0, track_index)
     if not track then return nil, {ok = false, error = "Track not found"} end
@@ -3200,6 +3207,8 @@ local function measure_target(track_index, item_index, start_t, end_t, want_anal
             else
                 reaper.gmem_attach(ANALYZER_GMEM)
                 for i = 0, ANALYZER_BIN_BASE + 3 * ANALYZER_BINS do reaper.gmem_write(i, 0) end
+                reaper.gmem_write(20, 10 ^ ((finite(audible_db) and audible_db or audible.default_db) / 10))
+                reaper.gmem_write(21, audible.window_s)
                 reaper.gmem_write(17, reaper.time_precise())
                 reaper.gmem_write(0, 1)
             end
@@ -3257,8 +3266,45 @@ local function measure_target(track_index, item_index, start_t, end_t, want_anal
     return result, err
 end
 
-local function MeasureLoudness(track_index, item_index, start_t, end_t)
-    local m, err = measure_target(track_index, item_index, start_t, end_t, true)
+function audible.join_notes(...)
+    local parts = {}
+    for i = 1, select("#", ...) do
+        local text = select(i, ...)
+        if text and text ~= "" then parts[#parts + 1] = text end
+    end
+    return #parts > 0 and table.concat(parts, " ") or nil
+end
+
+function audible.below_floor(db)
+    return not finite(db) or db < audible.silent_dbfs
+end
+
+function audible.is_silent(m)
+    return audible.below_floor(m.stats.PEAK) and (not m.analyzer or audible.below_floor(db_amp(m.analyzer.peak * m.gain)))
+end
+
+function audible.silent_note(m)
+    return "Nothing reaches the " .. m.target .. "'s output over this range: it is silent."
+end
+
+function audible.audible_figures(m, duration)
+    local a = m.analyzer
+    if not a or not (a.windows and a.windows > 0) or not finite(a.window_s) or a.window_s <= 0 then return nil end
+    local seconds = math.min(a.audible * a.window_s, duration or math.huge)
+    local note
+    if finite(duration) and duration > 0 and seconds < duration / 2 then
+        note = "It plays for " .. tostring(round_to(seconds, 1)) .. " s of the " .. tostring(round_to(duration, 1))
+            .. " s measured; the figures describe the part where it plays."
+    end
+    return round_to(seconds, 1), note
+end
+
+function audible.one_side_note(side)
+    return "Only the " .. side .. " channel carries sound, so correlation and balance do not apply."
+end
+
+local function MeasureLoudness(track_index, item_index, start_t, end_t, audible_db)
+    local m, err = measure_target(track_index, item_index, start_t, end_t, true, audible_db)
     if not m then return err end
     local s = m.stats
     local out = {
@@ -3267,24 +3313,38 @@ local function MeasureLoudness(track_index, item_index, start_t, end_t)
         momentary_max_lufs = round_to(s.LUFSMMAX, 2), loudness_range_lu = round_to(s.LRA, 1),
         sample_peak_dbfs = round_to(s.PEAK, 2),
     }
+    if audible.is_silent(m) then
+        out.silent = true
+        out.note = audible.join_notes(m.note, audible.silent_note(m))
+        out.missing_files = m.missing_files
+        return out
+    end
+    local audible_note
     if m.analyzer then
         out.true_peak_dbtp = round_to(db_amp(m.analyzer.true_peak * m.gain), 2)
         out.samples_over_0dbfs = m.analyzer.overs
+        out.audible_seconds, audible_note = audible.audible_figures(m, s.length)
     end
-    out.note = m.note
+    out.note = audible.join_notes(m.note, audible_note)
     out.missing_files = m.missing_files
     return out
 end
 
-local function MeasureSpectrum(track_index, item_index, start_t, end_t)
+local function MeasureSpectrum(track_index, item_index, start_t, end_t, audible_db)
     if not analyzer_path() then
         return {ok = false, error = "The TwelveTake MCP Analyzer is not installed", hint = ANALYZER_HINT}
     end
-    local m, err = measure_target(track_index, item_index, start_t, end_t, true)
+    local m, err = measure_target(track_index, item_index, start_t, end_t, true, audible_db)
     if not m then return err end
     if not m.analyzer then return {ok = false, error = m.note or "The analyzer did not run"} end
     local a = m.analyzer
     local out = {ok = true, target = m.target, duration = round_to(m.stats.length, 3)}
+    if audible.is_silent(m) then
+        out.silent = true
+        out.note = audible.join_notes(m.note, audible.silent_note(m))
+        out.missing_files = m.missing_files
+        return out
+    end
     if a.samples > 0 then
         out.rms_dbfs = round_to(db_power((a.sll + a.srr) / a.samples) + db_power(m.gain * m.gain), 1)
     end
@@ -3305,7 +3365,9 @@ local function MeasureSpectrum(track_index, item_index, start_t, end_t)
     out.correlation = round_to(stereo.correlation, 3)
     out.side_to_mid_db = round_to(stereo.side_to_mid_db, 1)
     out.balance_db = round_to(stereo.balance_db, 1)
-    out.note = m.note or out.note
+    local audible_note
+    out.audible_seconds, audible_note = audible.audible_figures(m, m.stats.length)
+    out.note = audible.join_notes(m.note, out.note, stereo.only and audible.one_side_note(stereo.only), audible_note)
     out.missing_files = m.missing_files
     return out
 end
@@ -3687,6 +3749,777 @@ local function FindSilence(track_index, item_index, threshold_db, min_length_s)
 end
 
 DSL_FUNCTIONS.FindSilence = FindSilence
+
+-- ============================================================================
+-- MIXING AND EDITING (1.15.0)
+-- ============================================================================
+
+local function install_mixing_and_editing()
+    local SEND_MODES = {[0] = "post-fader", [1] = "pre-fx", [3] = "post-fx"}
+    local SEND_MODE_VALUES = {["post-fader"] = 0, ["pre-fx"] = 1, ["post-fx"] = 3}
+    local CATEGORY = {sends = 0, receives = -1, hardware = 1}
+    local SILENT_DB = -150
+
+    local function to_db(v)
+        if not finite(v) or v <= 0 then return SILENT_DB end
+        return round_to(20 * math.log(v, 10), 2)
+    end
+
+    local function track_at(index)
+        if index == -1 then return reaper.GetMasterTrack(0) end
+        if whole(index) and index >= 0 then return reaper.GetTrack(0, index) end
+        return nil
+    end
+
+    local function track_number(track)
+        if not track or not reaper.ValidatePtr2(0, track, "MediaTrack*") then return nil end
+        if track == reaper.GetMasterTrack(0) then return -1 end
+        return math.floor(reaper.GetMediaTrackInfo_Value(track, "IP_TRACKNUMBER")) - 1
+    end
+
+    local function track_name(track)
+        if track == reaper.GetMasterTrack(0) then return "MASTER" end
+        local _, name = reaper.GetSetMediaTrackInfo_String(track, "P_NAME", "", false)
+        return name or ""
+    end
+
+    local function describe_send(track, category, i)
+        local function v(key) return reaper.GetTrackSendInfo_Value(track, category, i, key) end
+        local mode = math.floor(v("I_SENDMODE"))
+        local entry = {volume_db = to_db(v("D_VOL")), pan = round_to(v("D_PAN"), 4), mute = v("B_MUTE") == 1,
+            mode = SEND_MODES[mode] or ("mode " .. mode), phase_inverted = v("B_PHASE") == 1,
+            mono = v("B_MONO") == 1, src_channels = math.floor(v("I_SRCCHAN")),
+            dest_channels = math.floor(v("I_DSTCHAN"))}
+        if category == CATEGORY.sends then
+            local dest = reaper.GetTrackSendInfo_Value(track, category, i, "P_DESTTRACK")
+            entry.send_index = i
+            entry.dest_track = track_number(dest)
+            entry.dest_name = entry.dest_track and track_name(dest) or nil
+        elseif category == CATEGORY.receives then
+            local src = reaper.GetTrackSendInfo_Value(track, category, i, "P_SRCTRACK")
+            entry.receive_index = i
+            entry.src_track = track_number(src)
+            entry.src_name = entry.src_track and track_name(src) or nil
+        else
+            entry.index = i
+            entry.output_channels = entry.dest_channels
+            entry.dest_channels = nil
+        end
+        return entry
+    end
+
+    local function GetTrackSends(track_index)
+        local track = track_at(track_index)
+        if not track then return {ok = false, error = "Track not found at index " .. tostring(track_index)} end
+        local result = {ok = true, track_index = track_index}
+        for key, category in pairs({sends = CATEGORY.sends, receives = CATEGORY.receives,
+                                    hardware_outputs = CATEGORY.hardware}) do
+            local list = as_array({})
+            if not (track_index == -1 and category == CATEGORY.sends) then
+                for i = 0, reaper.GetTrackNumSends(track, category) - 1 do
+                    list[#list + 1] = describe_send(track, category, i)
+                end
+            end
+            result[key] = list
+        end
+        return result
+    end
+
+    local function SetSend(track_index, send_index, settings)
+        local track = track_at(track_index)
+        if not track or track_index == -1 then
+            return {ok = false, error = "Track not found at index " .. tostring(track_index)}
+        end
+        if not whole(send_index) or send_index < 0 or send_index >= reaper.GetTrackNumSends(track, 0) then
+            return {ok = false, error = "Track " .. tostring(track_index) .. " has no send with index "
+                .. tostring(send_index)}
+        end
+        settings = type(settings) == "table" and settings or {}
+        local values = {}
+        if settings.volume_db ~= nil then
+            if not finite(settings.volume_db) then return {ok = false, error = "volume_db must be a number"} end
+            values.D_VOL = settings.volume_db <= SILENT_DB and 0 or 10 ^ (settings.volume_db / 20)
+        end
+        if settings.pan ~= nil then
+            if not finite(settings.pan) or settings.pan < -1 or settings.pan > 1 then
+                return {ok = false, error = "pan must be between -1 (left) and 1 (right) (got " .. tostring(settings.pan) .. ")"}
+            end
+            values.D_PAN = settings.pan
+        end
+        if settings.mode ~= nil then
+            local mode = SEND_MODE_VALUES[settings.mode]
+            if not mode then
+                return {ok = false, error = "mode must be post-fader, pre-fx or post-fx (got " .. tostring(settings.mode) .. ")"}
+            end
+            values.I_SENDMODE = mode
+        end
+        for key, field in pairs({mute = "B_MUTE", phase_inverted = "B_PHASE", mono = "B_MONO"}) do
+            if settings[key] ~= nil then values[field] = settings[key] and 1 or 0 end
+        end
+        if next(values) == nil then
+            return {ok = false, error = "Nothing to change: give volume_db, pan, mute, mode, phase_inverted or mono"}
+        end
+        for field, value in pairs(values) do
+            reaper.SetTrackSendInfo_Value(track, 0, send_index, field, value)
+        end
+        local send = describe_send(track, 0, send_index)
+        send.ok = true
+        return send
+    end
+
+    local function fx_target(track_index, fx_index, item_index, take_index)
+        local track = track_at(track_index)
+        if not track then return nil, "Track not found at index " .. tostring(track_index) end
+        local api, owner, where
+        if item_index == -1 then
+            api, owner, where = "TrackFX_", track, "track " .. tostring(track_index)
+        else
+            local item = whole(item_index) and item_index >= 0 and reaper.GetTrackMediaItem(track, item_index) or nil
+            if not item then
+                return nil, "Media item not found at index " .. tostring(item_index) .. " on track " .. tostring(track_index)
+            end
+            local take
+            if take_index == -1 then
+                take = reaper.GetActiveTake(item)
+            else
+                take = whole(take_index) and take_index >= 0 and reaper.GetTake(item, take_index) or nil
+            end
+            if not take then return nil, "Take not found at index " .. tostring(take_index) end
+            api, owner, where = "TakeFX_", take, "take " .. tostring(take_index) .. " of item " .. tostring(item_index)
+        end
+        local count = reaper[api .. "GetCount"](owner)
+        if not whole(fx_index) or fx_index < 0 or fx_index >= count then
+            return nil, "No FX at index " .. tostring(fx_index) .. " on " .. where .. " (it has " .. count .. ")"
+        end
+        local fx = {}
+        for _, name in ipairs({"GetNumParams", "GetParam", "GetParamName", "GetParamNormalized", "SetParamNormalized",
+                               "FormatParamValueNormalized", "GetFormattedParamValue", "GetParameterStepSizes",
+                               "GetFXName"}) do
+            local fn = reaper[api .. name]
+            fx[name] = function(...) return fn(owner, fx_index, ...) end
+        end
+        return fx
+    end
+
+    local function display_at(fx, p, v)
+        local ok, text = fx.FormatParamValueNormalized(p, v, "")
+        if ok and text and text ~= "" then return text end
+        return nil
+    end
+
+    local function current_display(fx, p)
+        local text = display_at(fx, p, fx.GetParamNormalized(p))
+        if text then return text end
+        local _, shown = fx.GetFormattedParamValue(p, "")
+        return shown or ""
+    end
+
+    local LIST_MAX_STEPS = 100
+
+    local function param_steps(fx, p)
+        local ok, step, _, _, toggle = fx.GetParameterStepSizes(p)
+        if toggle then return true, 1 end
+        if not (ok and finite(step) and step > 0) then return false, nil end
+        local _, lo, hi = fx.GetParam(p)
+        local span = (finite(lo) and finite(hi) and hi > lo) and (hi - lo) or 1
+        local steps = math.floor(span / step + 0.5)
+        if steps >= 1 and steps <= LIST_MAX_STEPS then return false, steps end
+        return false, nil
+    end
+
+    local function describe_param(fx, p)
+        local _, name = fx.GetParamName(p, "")
+        local toggle, steps = param_steps(fx, p)
+        return {index = p, name = name or "", display = current_display(fx, p),
+            normalized = round_to(fx.GetParamNormalized(p), 6), toggle = toggle, steps = steps}
+    end
+
+    local function GetFXParams(track_index, fx_index, item_index, take_index, name_contains, offset, limit)
+        local fx, err = fx_target(track_index, fx_index, item_index, take_index)
+        if not fx then return {ok = false, error = err} end
+        if not whole(offset) or offset < 0 then return {ok = false, error = "offset must be 0 or more"} end
+        if not whole(limit) or limit < 1 then return {ok = false, error = "limit must be at least 1"} end
+        local needle = type(name_contains) == "string" and name_contains ~= "" and name_contains:lower() or nil
+        local params, matched = as_array({}), 0
+        for p = 0, fx.GetNumParams() - 1 do
+            local _, name = fx.GetParamName(p, "")
+            if not needle or (name or ""):lower():find(needle, 1, true) then
+                matched = matched + 1
+                if matched > offset and #params < limit then params[#params + 1] = describe_param(fx, p) end
+            end
+        end
+        local _, fx_name = fx.GetFXName("")
+        return {ok = true, fx_name = fx_name, params = params, total = matched,
+            truncated = offset + #params < matched}
+    end
+
+    local function parse_number(text)
+        if type(text) == "number" then return text end
+        if type(text) ~= "string" then return nil end
+        local lower = text:lower()
+        if lower:find("%-inf") then return -math.huge end
+        if lower:find("inf") then return math.huge end
+        local s, e = lower:find("[-+]?%d*%.?%d+")
+        if not s then return nil end
+        local n = tonumber(lower:sub(s, e))
+        if not n then return nil end
+        local rest = lower:sub(e + 1):gsub("^%s+", "")
+        if rest:sub(1, 1) == "k" and rest:sub(2, 2):match("%a") then n = n * 1000 end
+        return n
+    end
+
+    local function squash(text)
+        return (tostring(text or "")):lower():gsub("%s+", "")
+    end
+
+    local function decimals(text)
+        local frac = tostring(text or ""):match("%d%.(%d+)")
+        return frac and #frac or 0
+    end
+
+    local ON_WORDS = {on = 1, ["true"] = 1, yes = 1, enabled = 1, off = 0, ["false"] = 0, no = 0, disabled = 0}
+
+    local function find_param(fx, param)
+        local count = fx.GetNumParams()
+        if type(param) == "number" then
+            if whole(param) and param >= 0 and param < count then return param end
+            return nil, "No control at index " .. tostring(param) .. " (this plugin has " .. count .. ")"
+        end
+        if type(param) ~= "string" or param == "" then return nil, "param must be a control name or index" end
+        local want = param:lower()
+        local exact, partial = {}, {}
+        for p = 0, count - 1 do
+            local _, name = fx.GetParamName(p, "")
+            local lower = (name or ""):lower()
+            if lower == want then exact[#exact + 1] = {p, name} end
+            if lower:find(want, 1, true) then partial[#partial + 1] = {p, name} end
+        end
+        local found = #exact > 0 and exact or partial
+        if #found == 1 then return found[1][1] end
+        if #found == 0 then return nil, "No control named " .. param .. "; get_fx_params lists them" end
+        local names = {}
+        for i = 1, math.min(#found, 20) do names[#names + 1] = found[i][1] .. " " .. found[i][2] end
+        return nil, "Several controls match " .. param .. ": " .. table.concat(names, ", ")
+            .. (#found > 20 and ", ..." or "") .. ". Give the index or the full name."
+    end
+
+    local function stepped_value(fx, p, value, steps)
+        local target_text, target_num = squash(value), parse_number(value)
+        local best, best_diff
+        for k = 0, steps do
+            local v = k / steps
+            local text = display_at(fx, p, v)
+            if text and squash(text) == target_text then return v end
+            local n = text and parse_number(text)
+            if target_num and n and math.abs(n - target_num) < (best_diff or math.huge) then
+                best, best_diff = v, math.abs(n - target_num)
+            end
+        end
+        if best then return best end
+        if steps == 1 then
+            local word = type(value) == "string" and ON_WORDS[value:lower()]
+            if word then return word end
+            if value == 0 or value == 1 then return value end
+        end
+        local options = {}
+        for k = 0, math.min(steps, 40) do options[#options + 1] = display_at(fx, p, k / steps) or "?" end
+        return nil, "No setting reads " .. tostring(value) .. "; this control offers: " .. table.concat(options, ", ")
+    end
+
+    local SAMPLES = 100
+
+    local function continuous_value(fx, p, value)
+        local target = parse_number(value)
+        local wanted = squash(value)
+        local points = {}
+        for k = 0, SAMPLES do
+            local v = k / SAMPLES
+            local text = display_at(fx, p, v)
+            if not target and text and squash(text) == wanted then return v end
+            local n = parse_number(text)
+            if n then points[#points + 1] = {v, n} end
+        end
+        if not target then
+            return nil, "No setting of this control reads " .. tostring(value) .. " (it reads " .. current_display(fx, p) .. ")"
+        end
+        if #points < 2 then
+            return nil, "This plugin does not show this control as a number; set it with track_fx_set_param"
+        end
+        local lo_text = display_at(fx, p, points[1][1])
+        local hi_text = display_at(fx, p, points[#points][1])
+        for i = 1, #points - 1 do
+            local a, b = points[i], points[i + 1]
+            if (target >= a[2] and target <= b[2]) or (target <= a[2] and target >= b[2]) then
+                if a[2] == target then return a[1] end
+                if b[2] == target then return b[1] end
+                local lo, hi = a[1], b[1]
+                local rising = b[2] > a[2]
+                for _ = 1, 50 do
+                    local mid = (lo + hi) / 2
+                    local n = parse_number(display_at(fx, p, mid))
+                    if not n then break end
+                    if (n < target) == rising then lo = mid else hi = mid end
+                end
+                local nl = parse_number(display_at(fx, p, lo))
+                local nh = parse_number(display_at(fx, p, hi))
+                if nl and nh and math.abs(nl - target) <= math.abs(nh - target) then return lo end
+                return hi
+            end
+        end
+        return nil, "This control goes from " .. tostring(lo_text) .. " to " .. tostring(hi_text)
+            .. "; " .. tostring(value) .. " is outside it"
+    end
+
+    local LANDED_TOLERANCE = 1e-4
+
+    local function SetFXParam(track_index, fx_index, item_index, take_index, param, value)
+        local fx, err = fx_target(track_index, fx_index, item_index, take_index)
+        if not fx then return {ok = false, error = err} end
+        local p
+        p, err = find_param(fx, param)
+        if not p then return {ok = false, error = err} end
+        if type(value) ~= "string" and type(value) ~= "number" then
+            return {ok = false, error = "value must be text or a number, as the plugin shows it"}
+        end
+        local _, name = fx.GetParamName(p, "")
+        if not display_at(fx, p, fx.GetParamNormalized(p)) and not display_at(fx, p, 0.5) then
+            return {ok = false, error = name .. " has no readable value in this plugin; set it with track_fx_set_param",
+                param_index = p}
+        end
+        local before = current_display(fx, p)
+        local toggle, steps = param_steps(fx, p)
+        local v
+        if toggle or steps then
+            v, err = stepped_value(fx, p, value, steps)
+        else
+            v, err = continuous_value(fx, p, value)
+        end
+        if not v then return {ok = false, error = err, param_index = p, name = name, display = before} end
+        fx.SetParamNormalized(p, v)
+        local landed = fx.GetParamNormalized(p)
+        local after = current_display(fx, p)
+        if math.abs(landed - v) > LANDED_TOLERANCE and after == before then
+            return {ok = false, error = "The plugin did not take the change; " .. name .. " still reads " .. after,
+                param_index = p, name = name, display = after}
+        end
+        local target, shown = parse_number(value), parse_number(after)
+        local exact
+        if target and shown then
+            exact = math.abs(shown - target) <= 0.5 * 10 ^ -decimals(after) + 1e-9
+        else
+            exact = squash(after) == squash(value)
+        end
+        return {ok = true, param_index = p, name = name, display_before = before, display = after,
+            normalized = round_to(landed, 6), exact = exact}
+    end
+
+    local FX_KINDS = {"VST3", "VST", "CLAP", "JS", "AU", "LV2", "DX"}
+
+    local function ListInstalledFX(name_contains, kind)
+        if not reaper.EnumInstalledFX then
+            return {ok = false, error = "This REAPER cannot list installed plugins; REAPER 6.69 or later can"}
+        end
+        local needle = type(name_contains) == "string" and name_contains ~= "" and name_contains:lower() or nil
+        local want = type(kind) == "string" and kind ~= "" and kind:upper() or nil
+        local list = as_array({})
+        local i = 0
+        while true do
+            local ok, name = reaper.EnumInstalledFX(i)
+            if not ok then break end
+            i = i + 1
+            local prefix = name:match("^(%w+):") or ""
+            local this_kind, instrument = "REAPER", false
+            for _, k in ipairs(FX_KINDS) do
+                if prefix == k or prefix == k .. "i" then
+                    this_kind, instrument = k, prefix == k .. "i"
+                    break
+                end
+            end
+            if (not needle or name:lower():find(needle, 1, true)) and (not want or this_kind == want) then
+                list[#list + 1] = {name = name, kind = this_kind, instrument = instrument}
+            end
+        end
+        return {ok = true, plugins = list, total = #list}
+    end
+
+    local function listed_items(track_index, indices)
+        local track = whole(track_index) and track_index >= 0 and reaper.GetTrack(0, track_index) or nil
+        if not track then return nil, "Track not found at index " .. tostring(track_index) end
+        if type(indices) ~= "table" or #indices == 0 then return nil, "item_indices must list at least one item" end
+        local items, seen = {}, {}
+        for _, index in ipairs(indices) do
+            local item = whole(index) and index >= 0 and reaper.GetTrackMediaItem(track, index) or nil
+            if not item then
+                return nil, "Media item not found at index " .. tostring(index) .. " on track " .. tostring(track_index)
+            end
+            if seen[index] then return nil, "Item " .. tostring(index) .. " is listed twice" end
+            seen[index] = true
+            items[#items + 1] = {index = index, item = item}
+        end
+        return items, nil, track
+    end
+
+    local function item_number(item)
+        return math.floor(reaper.GetMediaItemInfo_Value(item, "IP_ITEMNUMBER"))
+    end
+
+    local function with_items_selected(items, fn)
+        local cursor = reaper.GetCursorPosition()
+        local saved_items, saved_tracks = {}, {}
+        for i = 0, reaper.CountSelectedMediaItems(0) - 1 do saved_items[#saved_items + 1] = reaper.GetSelectedMediaItem(0, i) end
+        for i = 0, reaper.CountSelectedTracks2(0, true) - 1 do saved_tracks[#saved_tracks + 1] = reaper.GetSelectedTrack2(0, i, true) end
+        reaper.SelectAllMediaItems(0, false)
+        for _, t in ipairs(items) do reaper.SetMediaItemSelected(t.item, true) end
+        fn()
+        local produced = {}
+        for i = 0, reaper.CountSelectedMediaItems(0) - 1 do produced[#produced + 1] = reaper.GetSelectedMediaItem(0, i) end
+        reaper.SelectAllMediaItems(0, false)
+        for _, it in ipairs(saved_items) do
+            if reaper.ValidatePtr2(0, it, "MediaItem*") then reaper.SetMediaItemSelected(it, true) end
+        end
+        for i = reaper.CountTracks(0) - 1, 0, -1 do reaper.SetTrackSelected(reaper.GetTrack(0, i), false) end
+        for _, tr in ipairs(saved_tracks) do
+            if reaper.ValidatePtr2(0, tr, "MediaTrack*") then reaper.SetTrackSelected(tr, true) end
+        end
+        reaper.SetEditCurPos(cursor, false, false)
+        reaper.UpdateArrange()
+        return produced
+    end
+
+    local function missing_among(items)
+        bring_media_online()
+        for _, t in ipairs(items) do
+            for k = 0, reaper.CountTakes(t.item) - 1 do
+                local missing = missing_file(reaper.GetTake(t.item, k))
+                if missing then return "REAPER could not find " .. missing .. " (item " .. t.index .. ")" end
+            end
+        end
+    end
+
+    local function describe_item(item)
+        local take = reaper.GetActiveTake(item)
+        return {item_index = item_number(item),
+            position = round6(reaper.GetMediaItemInfo_Value(item, "D_POSITION")),
+            length = round6(reaper.GetMediaItemInfo_Value(item, "D_LENGTH")),
+            take_index = take and math.floor(reaper.GetMediaItemTakeInfo_Value(take, "IP_TAKENUMBER")) or nil,
+            file = take and media_file(take) or nil}
+    end
+
+    local GLUE_IGNORING_TIME_SELECTION = 40362
+
+    local function GlueItems(track_index, indices)
+        local items, err = listed_items(track_index, indices)
+        if not items then return {ok = false, error = err} end
+        local missing = missing_among(items)
+        if missing then return {ok = false, error = missing .. "; gluing it would make silence"} end
+        local produced = with_items_selected(items, function() reaper.Main_OnCommand(GLUE_IGNORING_TIME_SELECTION, 0) end)
+        local result = as_array({})
+        for _, it in ipairs(produced) do result[#result + 1] = describe_item(it) end
+        if #result == 0 then return {ok = false, error = "REAPER did not glue the items"} end
+        return {ok = true, items = result}
+    end
+
+    local TOGGLE_TAKE_REVERSE = 41051
+
+    local function is_reversed(take)
+        local ok, _, _, reversed = reaper.PCM_Source_GetSectionInfo(reaper.GetMediaItemTake_Source(take))
+        return ok and reversed or false
+    end
+
+    local function ReverseItems(track_index, indices, reversed)
+        local items, err = listed_items(track_index, indices)
+        if not items then return {ok = false, error = err} end
+        local change = {}
+        for _, t in ipairs(items) do
+            local take = reaper.GetActiveTake(t.item)
+            if not take or reaper.TakeIsMIDI(take) then
+                return {ok = false, error = "Item " .. t.index .. " is not audio; only audio items can be reversed"}
+            end
+            if is_reversed(take) ~= (reversed == true) then change[#change + 1] = t end
+        end
+        if #change > 0 then
+            with_items_selected(change, function() reaper.Main_OnCommand(TOGGLE_TAKE_REVERSE, 0) end)
+        end
+        local result = as_array({})
+        for _, t in ipairs(items) do
+            result[#result + 1] = {item_index = t.index, reversed = is_reversed(reaper.GetActiveTake(t.item))}
+        end
+        return {ok = true, items = result, changed = #change}
+    end
+
+    local NORMALIZE_MODES = {lufs_i = 0, rms = 1, peak = 2, true_peak = 3, lufs_m_max = 4, lufs_s_max = 5}
+
+    local function played_range(item, take, src)
+        local src_len = reaper.GetMediaSourceLength(src)
+        if reaper.GetMediaItemInfo_Value(item, "B_LOOPSRC") == 1 then return 0, src_len end
+        local offs = reaper.GetMediaItemTakeInfo_Value(take, "D_STARTOFFS")
+        local rate = reaper.GetMediaItemTakeInfo_Value(take, "D_PLAYRATE")
+        if not finite(rate) or rate <= 0 then rate = 1 end
+        local len = reaper.GetMediaItemInfo_Value(item, "D_LENGTH")
+        local s, e = math.max(offs, 0), math.min(offs + len * rate, src_len)
+        if e <= s then return 0, src_len end
+        return s, e
+    end
+
+    local function NormalizeItems(track_index, indices, target, level_db, together, dry_run)
+        local mode = NORMALIZE_MODES[target]
+        if not mode then
+            return {ok = false, error = "target must be peak, true_peak, rms, lufs_i, lufs_m_max or lufs_s_max (got "
+                .. tostring(target) .. ")"}
+        end
+        if not finite(level_db) then return {ok = false, error = "level_db must be a number"} end
+        local items, err = listed_items(track_index, indices)
+        if not items then return {ok = false, error = err} end
+        local missing = missing_among(items)
+        if missing then return {ok = false, error = missing} end
+        local plans = {}
+        for _, t in ipairs(items) do
+            local take = reaper.GetActiveTake(t.item)
+            if not take or reaper.TakeIsMIDI(take) then
+                return {ok = false, error = "Item " .. t.index .. " is not audio; only audio items can be normalized"}
+            end
+            local src = reaper.GetMediaItemTake_Source(take)
+            local s, e = played_range(t.item, take, src)
+            local ok, gain = pcall(reaper.CalculateNormalization, src, mode, level_db, s, e)
+            if not ok or not finite(gain) or gain <= 0 then
+                return {ok = false, error = "REAPER could not measure item " .. t.index .. " (it may be silent)"}
+            end
+            plans[#plans + 1] = {t = t, take = take, gain = gain}
+        end
+        if together then
+            local common = math.huge
+            for _, plan in ipairs(plans) do common = math.min(common, plan.gain) end
+            for _, plan in ipairs(plans) do plan.gain = common end
+        end
+        local result = as_array({})
+        for _, plan in ipairs(plans) do
+            local old = reaper.GetMediaItemTakeInfo_Value(plan.take, "D_VOL")
+            local new = (old < 0 and -1 or 1) * plan.gain
+            if not dry_run then reaper.SetMediaItemTakeInfo_Value(plan.take, "D_VOL", new) end
+            result[#result + 1] = {item_index = plan.t.index, take_volume_db_before = to_db(math.abs(old)),
+                take_volume_db = to_db(math.abs(new))}
+        end
+        if not dry_run then reaper.UpdateArrange() end
+        return {ok = true, items = result, target = target, level_db = level_db, together = together == true,
+            applied = not dry_run}
+    end
+
+    local RATE_MIN, RATE_MAX = 0.01, 100
+
+    local function SetItemRate(track_index, item_index, settings)
+        local items, err = listed_items(track_index, {item_index})
+        if not items then return {ok = false, error = err} end
+        local item = items[1].item
+        local take = reaper.GetActiveTake(item)
+        if not take or reaper.TakeIsMIDI(take) then
+            return {ok = false, error = "Item " .. item_index .. " is not audio; for MIDI use stretch_midi_notes or transpose_midi_notes"}
+        end
+        settings = type(settings) == "table" and settings or {}
+        local rate, pitch, preserve = settings.rate, settings.pitch_semitones, settings.preserve_pitch
+        if rate == nil and pitch == nil and preserve == nil then
+            return {ok = false, error = "Nothing to change: give rate, pitch_semitones or preserve_pitch"}
+        end
+        if rate ~= nil and (not finite(rate) or rate < RATE_MIN or rate > RATE_MAX) then
+            return {ok = false, error = "rate must be between " .. RATE_MIN .. " and " .. RATE_MAX .. " (got " .. tostring(rate) .. ")"}
+        end
+        if pitch ~= nil and not finite(pitch) then return {ok = false, error = "pitch_semitones must be a number"} end
+        if preserve ~= nil then reaper.SetMediaItemTakeInfo_Value(take, "B_PPITCH", preserve and 1 or 0) end
+        if pitch ~= nil then reaper.SetMediaItemTakeInfo_Value(take, "D_PITCH", pitch) end
+        if rate ~= nil then
+            local old = reaper.GetMediaItemTakeInfo_Value(take, "D_PLAYRATE")
+            reaper.SetMediaItemTakeInfo_Value(take, "D_PLAYRATE", rate)
+            if not settings.keep_length and finite(old) and old > 0 then
+                local len = reaper.GetMediaItemInfo_Value(item, "D_LENGTH")
+                reaper.SetMediaItemInfo_Value(item, "D_LENGTH", len * old / rate)
+            end
+        end
+        reaper.UpdateItemInProject(item)
+        return {ok = true, item_index = item_index,
+            rate = round6(reaper.GetMediaItemTakeInfo_Value(take, "D_PLAYRATE")),
+            pitch_semitones = round6(reaper.GetMediaItemTakeInfo_Value(take, "D_PITCH")),
+            preserve_pitch = reaper.GetMediaItemTakeInfo_Value(take, "B_PPITCH") == 1,
+            length = round6(reaper.GetMediaItemInfo_Value(item, "D_LENGTH"))}
+    end
+
+    local RENDER_TAKE_FX, APPLY_TRACK_AND_TAKE_FX = 41999, 40209
+
+    local function RenderItemFX(track_index, indices, include_track_fx)
+        local items, err, track = listed_items(track_index, indices)
+        if not items then return {ok = false, error = err} end
+        local missing = missing_among(items)
+        if missing then return {ok = false, error = missing .. "; rendering it would make silence"} end
+        local before = {}
+        for _, t in ipairs(items) do before[t.item] = reaper.CountTakes(t.item) end
+        local cmd = include_track_fx and APPLY_TRACK_AND_TAKE_FX or RENDER_TAKE_FX
+        with_items_selected(items, function() reaper.Main_OnCommand(cmd, 0) end)
+        local result = as_array({})
+        for _, t in ipairs(items) do
+            if not reaper.ValidatePtr2(0, t.item, "MediaItem*") or reaper.CountTakes(t.item) <= before[t.item] then
+                return {ok = false, error = "REAPER did not render item " .. t.index}
+            end
+            result[#result + 1] = describe_item(t.item)
+        end
+        local response = {ok = true, items = result}
+        if include_track_fx then
+            local active = 0
+            for i = 0, reaper.TrackFX_GetCount(track) - 1 do
+                if reaper.TrackFX_GetEnabled(track, i) then active = active + 1 end
+            end
+            if active > 0 then
+                response.track_fx_still_active = active
+                response.note = "The track's FX are still on and now process audio that already has them; bypass them if that is not wanted"
+            end
+        end
+        return response
+    end
+
+    local function SplitItemAt(track_index, item_index, positions)
+        local items, err = listed_items(track_index, {item_index})
+        if not items then return {ok = false, error = err} end
+        if type(positions) ~= "table" or #positions == 0 then return {ok = false, error = "positions must list at least one time"} end
+        local item = items[1].item
+        local pos = reaper.GetMediaItemInfo_Value(item, "D_POSITION")
+        local stop = pos + reaper.GetMediaItemInfo_Value(item, "D_LENGTH")
+        local sorted = {}
+        for _, p in ipairs(positions) do
+            if not finite(p) or p <= pos or p >= stop then
+                return {ok = false, error = "Position " .. tostring(p) .. " is not inside the item (" .. round6(pos)
+                    .. " to " .. round6(stop) .. ")"}
+            end
+            sorted[#sorted + 1] = p
+        end
+        table.sort(sorted, function(a, b) return a > b end)
+        local pieces = {item}
+        for _, p in ipairs(sorted) do
+            local right = reaper.SplitMediaItem(item, p)
+            if right then table.insert(pieces, 2, right) end
+        end
+        reaper.UpdateArrange()
+        local result = as_array({})
+        for _, it in ipairs(pieces) do result[#result + 1] = describe_item(it) end
+        table.sort(result, function(a, b) return a.position < b.position end)
+        return {ok = true, items = result}
+    end
+
+    local RIPPLE = {none = true, track = true, all = true}
+
+    local function crossing_items(start_t, end_t, except_track)
+        for i = 0, reaper.CountMediaItems(0) - 1 do
+            local it = reaper.GetMediaItem(0, i)
+            if reaper.GetMediaItem_Track(it) ~= except_track then
+                local p = reaper.GetMediaItemInfo_Value(it, "D_POSITION")
+                local e = p + reaper.GetMediaItemInfo_Value(it, "D_LENGTH")
+                if p < end_t - 1e-9 and e > start_t + 1e-9 then return it end
+            end
+        end
+    end
+
+    local function shift_after(track, at, by)
+        local targets = {}
+        if track then
+            for i = 0, reaper.CountTrackMediaItems(track) - 1 do targets[#targets + 1] = reaper.GetTrackMediaItem(track, i) end
+        else
+            for i = 0, reaper.CountMediaItems(0) - 1 do targets[#targets + 1] = reaper.GetMediaItem(0, i) end
+        end
+        for _, it in ipairs(targets) do
+            local p = reaper.GetMediaItemInfo_Value(it, "D_POSITION")
+            if p >= at - 1e-9 then reaper.SetMediaItemInfo_Value(it, "D_POSITION", p - by) end
+        end
+        if not track then
+            local i = 0
+            while true do
+                local retval, isrgn, mpos, rgnend, name, num = reaper.EnumProjectMarkers(i)
+                if retval == 0 then break end
+                if mpos >= at - 1e-9 then
+                    reaper.SetProjectMarker(num, isrgn, mpos - by, isrgn and rgnend - by or 0, name)
+                end
+                i = i + 1
+            end
+        end
+    end
+
+    local function RemoveSilence(track_index, item_index, threshold_db, min_length_s, padding_s, fade_s, ripple)
+        if not finite(padding_s) or padding_s < 0 then return {ok = false, error = "padding_s must be 0 or more"} end
+        if not finite(fade_s) or fade_s < 0 then return {ok = false, error = "fade_s must be 0 or more"} end
+        if not RIPPLE[ripple] then return {ok = false, error = "ripple must be none, track or all (got " .. tostring(ripple) .. ")"} end
+        local found = FindSilence(track_index, item_index, threshold_db, min_length_s)
+        if not found.ok then return found end
+        local track = reaper.GetTrack(0, track_index)
+        local item_by_index = {}
+        for i = 0, reaper.CountTrackMediaItems(track) - 1 do item_by_index[i] = reaper.GetTrackMediaItem(track, i) end
+        local cuts = {}
+        for _, s in ipairs(found.silences) do
+            local a = s.start + (s.at_item_start and 0 or padding_s)
+            local b = s["end"] - (s.at_item_end and 0 or padding_s)
+            if b - a > 1e-6 then
+                cuts[#cuts + 1] = {item = item_by_index[s.item_index], a = a, b = b}
+            end
+        end
+        if ripple == "all" then
+            for _, c in ipairs(cuts) do
+                local other = crossing_items(c.a, c.b, track)
+                if other then
+                    local tr = reaper.GetMediaItem_Track(other)
+                    return {ok = false, error = "An item on track " .. track_number(tr) .. " plays during "
+                        .. round6(c.a) .. " to " .. round6(c.b) .. "; ripple all would move it out of time. Use ripple track or none"}
+                end
+            end
+        end
+        table.sort(cuts, function(x, y) return x.a > y.a end)
+        local removed, deleted = as_array({}), 0
+        for _, c in ipairs(cuts) do
+            local item = c.item
+            if item and reaper.ValidatePtr2(0, item, "MediaItem*") then
+                local pos = reaper.GetMediaItemInfo_Value(item, "D_POSITION")
+                local stop = pos + reaper.GetMediaItemInfo_Value(item, "D_LENGTH")
+                local a, b = math.max(c.a, pos), math.min(c.b, stop)
+                local cut_start, cut_end = a > pos + 1e-9, b < stop - 1e-9
+                if b > a then
+                    local right = cut_end and reaper.SplitMediaItem(item, b) or nil
+                    local middle = cut_start and reaper.SplitMediaItem(item, a) or item
+                    if not cut_start and not cut_end then deleted = deleted + 1 end
+                    reaper.DeleteTrackMediaItem(track, middle)
+                    if fade_s > 0 then
+                        if right then reaper.SetMediaItemInfo_Value(right, "D_FADEINLEN", fade_s) end
+                        if cut_start then reaper.SetMediaItemInfo_Value(item, "D_FADEOUTLEN", fade_s) end
+                    end
+                    if ripple ~= "none" then shift_after(ripple == "track" and track or nil, b, b - a) end
+                    removed[#removed + 1] = {start = round6(a), ["end"] = round6(b), length = round6(b - a)}
+                end
+            end
+        end
+        reaper.UpdateArrange()
+        local total = 0
+        for _, r in ipairs(removed) do total = total + r.length end
+        table.sort(removed, function(x, y) return x.start < y.start end)
+        return {ok = true, removed = removed, removed_s = round6(total), items_deleted = deleted, ripple = ripple,
+            skipped = found.skipped, threshold_db = threshold_db, min_length_s = min_length_s}
+    end
+
+    local WS_DISABLED = 0x08000000
+
+    local function MessageOpen()
+        if not (reaper.BR_Win32_GetWindowLong and reaper.BR_Win32_GetConstant) then return {ok = true, known = false} end
+        local style = reaper.BR_Win32_GetWindowLong(reaper.GetMainHwnd(), reaper.BR_Win32_GetConstant("GWL_STYLE"))
+        if type(style) ~= "number" then return {ok = true, known = false} end
+        return {ok = true, known = true, open = (math.floor(style) & WS_DISABLED) ~= 0}
+    end
+
+    DSL_FUNCTIONS.GetTrackSends = GetTrackSends
+    DSL_FUNCTIONS.SetSend = SetSend
+    DSL_FUNCTIONS.GetFXParams = GetFXParams
+    DSL_FUNCTIONS.SetFXParam = SetFXParam
+    DSL_FUNCTIONS.ListInstalledFX = ListInstalledFX
+    DSL_FUNCTIONS.GlueItems = GlueItems
+    DSL_FUNCTIONS.ReverseItems = ReverseItems
+    DSL_FUNCTIONS.NormalizeItems = NormalizeItems
+    DSL_FUNCTIONS.SetItemRate = SetItemRate
+    DSL_FUNCTIONS.RenderItemFX = RenderItemFX
+    DSL_FUNCTIONS.SplitItemAt = SplitItemAt
+    DSL_FUNCTIONS.RemoveSilence = RemoveSilence
+    DSL_FUNCTIONS.MessageOpen = MessageOpen
+end
+install_mixing_and_editing()
 
 -- MIDI controller events (1.14.0)
 

@@ -17,7 +17,7 @@ Free and open source. Windows, macOS and Linux. Works with Claude Desktop, Claud
 desktop app, Codex, Gemini CLI, GitHub Copilot, Cursor and other AI apps that support MCP servers.
 [twelvetake.com/tools/reaper-mcp](https://twelvetake.com/tools/reaper-mcp/)
 
-**Version:** 1.14.3
+**Version:** 1.15.0
 
 ## What It Does
 
@@ -117,7 +117,7 @@ add the markers for you.
 
 ## Testing
 
-Every release is tested inside REAPER before it ships. Version 1.14.3 passed 443 checks in
+Every release is tested inside REAPER before it ships. Version 1.15.0 passed 460 checks in
 REAPER 7.86. Its loudness readings are checked against the reference recordings broadcasters use to
 test loudness meters, and they match within the published limits.
 
@@ -286,7 +286,8 @@ approved folders.
 |---------|---------|--------------|
 | `REAPER_FILE_TIMEOUT` | `5.0` | Seconds to wait for REAPER to answer a call, except for rendering and measuring. REAPER answers only after the work finishes, so a slow operation such as freezing a track or opening a project can report a timeout while REAPER completes it normally. A higher value also delays the report when the bridge is not running. |
 | `REAPER_RENDER_TIMEOUT` | `600` | Seconds to wait for `render_project`, `measure_loudness` and `measure_spectrum`, which run at roughly real time. Raise it for renders longer than ten minutes. |
-| `REAPER_FX_LOAD_TIMEOUT` | `60` | Seconds to wait for each plugin `import_fx_from_project` loads. Raise it for instruments with large sample libraries. |
+| `REAPER_FX_LOAD_TIMEOUT` | `60` | Seconds to wait for a plugin to load when one is added or copied, and for each plugin `import_fx_from_project` loads. Raise it for instruments with large sample libraries. |
+| `REAPER_MEASURE_AUDIBLE_DB` | `-60` | Level in dBFS above which `measure_loudness` and `measure_spectrum` count a track as playing, for `audible_seconds`. |
 | `REAPER_MCP_ALLOWED_PATHS` | unset (no limit) | Folders your assistant may work in. See [Limiting What Your Assistant Can Reach](#limiting-what-your-assistant-can-reach). |
 | `REAPER_MCP_ALLOW_UNSAVED` | `1` | With folder limits on, `0` refuses work on a project that has never been saved. |
 | `REAPER_MCP_ALLOW_ACTIONS` | `0` | With folder limits on, `1` allows `run_action` and `run_action_by_name`. |
@@ -365,7 +366,7 @@ Your assistant chooses these tools itself. This list is for AI assistants and de
 | `set_track_input(index, input)` | Set record input |
 | `set_track_monitor(index, mode)` | Set monitor mode |
 
-### FX Operations (20 tools)
+### FX Operations (23 tools)
 
 | Tool | Description |
 |------|-------------|
@@ -385,6 +386,9 @@ Your assistant chooses these tools itself. This list is for AI assistants and de
 | `track_fx_get_param_name(index, fx_index, param)` | Get parameter name |
 | `track_fx_get_param(index, fx_index, param)` | Get parameter value |
 | `track_fx_set_param(index, fx_index, param, value)` | Set parameter value |
+| `get_fx_params(index, fx_index, item?, take?, name_contains?)` | Read any plugin's controls with the values the plugin shows, on a track or an item |
+| `set_fx_param(index, fx_index, param, value, item?, take?)` | Set a control by its name and the value it should show ("-6 dB", "4:1", "On"), then read it back |
+| `list_installed_fx(name_contains?, kind?)` | List the plugins installed in REAPER |
 | `get_fx_presets(index, fx_index)` | List available presets |
 | `get_fx_preset(index, fx_index)` | Get current preset |
 | `set_fx_preset(index, fx_index, name)` | Load preset |
@@ -437,7 +441,7 @@ Multi-take workflows: list/switch/delete takes, explode/crop, REAPER 7 fixed-lan
 | `delete_take(track, item, take)` | Delete a specific take |
 | `select_comp_lane(track, lane)` | Play one fixed lane exclusively (lane comping) |
 
-### Routing (9 tools)
+### Routing (11 tools)
 
 | Tool | Description |
 |------|-------------|
@@ -445,6 +449,8 @@ Multi-take workflows: list/switch/delete takes, explode/crop, REAPER 7 fixed-lan
 | `delete_send(index, send_index)` | Remove a send |
 | `set_send_volume(index, send_index, db)` | Set send level |
 | `get_track_num_sends(index)` | Count sends from track |
+| `get_track_sends(index)` | Every send, receive and hardware output with destination, level, pan, mute and mode |
+| `set_send(index, send_index, volume_db?, pan?, mute?, mode?, phase_inverted?, mono?)` | Change a send's settings |
 | `set_send_dest_channels(index, send_index, chan)` | Route to specific channels |
 | `set_send_source_channels(index, send_index, chan)` | Set source channels |
 | `setup_sidechain_send(src, dest, db)` | Create sidechain send |
@@ -554,7 +560,7 @@ events.
 `bend_range` is the instrument's pitch bend range in semitones (default 2). Set it to match the
 instrument, or bends land on the wrong pitch.
 
-### Audio Items (17 tools)
+### Audio Items (23 tools)
 
 | Tool | Description |
 |------|-------------|
@@ -565,11 +571,17 @@ instrument, or bends land on the wrong pitch.
 | `set_item_length(track, item, length)` | Change item length |
 | `delete_item(track, item)` | Delete item |
 | `duplicate_item(track, item)` | Duplicate item |
-| `split_item(track, item, pos)` | Split item at position |
+| `split_item(track, item, pos or positions)` | Split item at one position or at several |
 | `set_item_mute(track, item, mute)` | Mute/unmute item |
 | `set_item_volume(track, item, db)` | Set item volume |
-| `set_item_fade_in(track, item, length)` | Set fade-in |
-| `set_item_fade_out(track, item, length)` | Set fade-out |
+| `set_item_fade_in(track, item, length?, shape?, curve?)` | Set fade-in length and shape |
+| `set_item_fade_out(track, item, length?, shape?, curve?)` | Set fade-out length and shape |
+| `glue_items(track, items)` | Glue items into one new item |
+| `reverse_items(track, items, reversed)` | Play items backwards, or forwards again |
+| `normalize_items(track, items, target, level_db, together, dry_run)` | Bring items to a peak, RMS or loudness (LUFS) level, with a preview |
+| `set_item_rate(track, item, rate?, pitch_semitones?, preserve_pitch?)` | Change speed and pitch |
+| `render_item_fx(track, items, include_track_fx)` | Print FX into a new take, keeping the original |
+| `remove_silence(track, item?, threshold_db, min_length_s, padding_s, fade_s, ripple)` | Cut quiet stretches, optionally closing the gaps |
 | `select_all_items()` | Select all items |
 | `unselect_all_items()` | Deselect all items |
 | `get_selected_items()` | Get selected items |

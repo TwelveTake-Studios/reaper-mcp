@@ -7,6 +7,7 @@ that long to diagnose on EVERY call. So a call that knows its own work is slow c
 its own deadline, and the rest of the surface keeps the fast one.
 """
 import asyncio
+import json
 import sys
 import time
 
@@ -147,3 +148,40 @@ def test_help_lists_the_render_timeout(monkeypatch, capsys):
     out = capsys.readouterr().out
     assert "REAPER_RENDER_TIMEOUT" in out
     assert "(default 600)" in out
+
+
+def test_calls_sent_together_each_get_their_full_deadline(monkeypatch, tmp_path):
+    monkeypatch.setattr(srv, "BRIDGE_DIR", tmp_path)
+    monkeypatch.setattr(srv, "BRIDGE_DIR_PROBLEM", None)
+    monkeypatch.setattr(srv, "FILE_POLL_INTERVAL", 0.01)
+    monkeypatch.setattr(srv, "_bridge_check", {"done": True, "error": None, "claims_ok": False})
+    work_seconds = 0.3
+    in_flight = []
+
+    async def bridge():
+        answered = 0
+        while answered < 3:
+            for request in sorted(tmp_path.glob("request_*.json")):
+                text = request.read_text(encoding="utf-8")
+                if not text.strip():
+                    continue
+                in_flight.append(len(list(tmp_path.glob("request_*.json"))))
+                await asyncio.sleep(work_seconds)
+                slot = request.name[len("request_"):]
+                (tmp_path / f"response_{slot}").write_text(
+                    json.dumps({"ok": True, "id": json.loads(text)["id"]}), encoding="utf-8")
+                request.unlink()
+                answered += 1
+            await asyncio.sleep(0.01)
+
+    async def scenario():
+        worker = asyncio.ensure_future(bridge())
+        results = await asyncio.gather(*[
+            srv.reaper_call_file("Slow", [], timeout=work_seconds + 0.2) for _ in range(3)
+        ])
+        await worker
+        return results
+
+    results = run(scenario())
+    assert all(r.get("ok") for r in results), results
+    assert in_flight == [1, 1, 1], "only one request may be waiting on the bridge at a time"

@@ -19,15 +19,26 @@
         <link rel="website">https://twelvetake.com/tools/reaper-mcp/</link>
         <link rel="repository">https://github.com/TwelveTake-Studios/reaper-mcp</link>
       </metadata>
-      <version name="1.14.3" author="TwelveTake Studios" time="2026-12-16T17:25:35Z">
-        <changelog><![CDATA[This release needs the 1.14.3 bridge. After you update, run uvx twelvetake-reaper-mcp@1.14.3 --install-bridge, or twelvetake-reaper-mcp --install-bridge if you installed with pip. If REAPER is running the 1.7.8 bridge or later, you do not have to do anything in REAPER. If you installed the bridge with ReaPack, synchronize your packages instead. Until the bridge is updated, every tool answers with what to do.
-Changed:
-- Plugins start at factory settings. add_eq, add_compressor, add_limiter, track_fx_add_by_name, take_fx_add_by_name and find_eq loaded the default preset saved in REAPER for the plugin, so a saved EQ default could already cut the lows and highs before the assistant set a band. Every plugin the assistant adds now starts at the plugin's factory settings. A plugin already on the track is not changed.
+      <version name="1.15.0" author="TwelveTake Studios" time="2026-12-17T16:34:56Z">
+        <changelog><![CDATA[This release needs the 1.15.0 bridge. After you update, run uvx twelvetake-reaper-mcp@1.15.0 --install-bridge, or twelvetake-reaper-mcp --install-bridge if you installed with pip. If REAPER is running the 1.7.8 bridge or later, you do not have to do anything in REAPER. If you installed the bridge with ReaPack, synchronize your packages instead. Until the bridge is updated, every tool answers with what to do.
+Added:
+- Mixing with the plugins you own. The assistant could set REAPER's own EQ band by band, but saw every other plugin's controls as numbers from 0 to 1. get_fx_params reads a plugin's controls with the values the plugin shows ("-6.0 dB", "4:1", "On"), and set_fx_param sets a control by its name to the value it should show, then reads it back and reports what the plugin took. Both work for any plugin, on a track or on an item. list_installed_fx lists the plugins installed in REAPER, so the assistant suggests ones you have.
+- Checking the routing. The assistant could create sends but not see them afterward. get_track_sends lists every send, receive and hardware output with where it goes, its level, pan, mute and pre- or post-fader mode, and set_send changes any of them.
+- Editing clips.
+- remove_silence cuts the quiet stretches out of a clip or a whole track. It keeps a little sound on each side of every cut, fades the new edges, and can close the gaps.
+- normalize_items brings clips to a peak, RMS or loudness (LUFS) level, one at a time or together, and can show the change before making it. It sets the clip's volume and leaves the audio files alone.
+- set_item_rate changes speed and pitch, and adjusts the clip's length so all of it still plays.
+- reverse_items plays clips backwards, glue_items joins clips into one, and render_item_fx prints a clip's effects into a new take and keeps the original.
+- split_item splits at a list of positions in one call, and set_item_fade_in and set_item_fade_out set REAPER's fade shapes as well as their lengths.
 Fixed:
-- Rendering a range with no sound. When a project's render settings skip files that are likely silent, rendering a range with no sound opened REAPER's "Nothing to render!" message, and REAPER MCP stopped responding until someone clicked OK. render_project and render_region now write the file and report that it is silent.
-- Renders added to the project. When a project's render settings add rendered files to the project, every render from render_project or render_region put the file on a new track. Renders no longer change the project. In both cases the project's render settings stay as they were.]]></changelog>
-        <source main="main">https://github.com/TwelveTake-Studios/reaper-mcp/raw/v1.14.3/reaper_mcp_bridge.lua</source>
-        <source type="effect" file="twelvetake_mcp_analyzer.jsfx">https://github.com/TwelveTake-Studios/reaper-mcp/raw/v1.14.3/twelvetake_mcp_analyzer.jsfx</source>
+- Closing a project while REAPER shows a message. REAPER 7.86 can crash when a project tab is closed while one of its messages is open. run_action and run_action_by_name now refuse an action that closes a project while a message is open, and name the message. On macOS and Linux this check needs the SWS extension.
+- Measurements asked for together. When the assistant asked for several measurements at once, the later ones could report a timeout while REAPER was still working on the earlier ones. Each one now waits its turn, and its time limit starts when its turn comes.
+- Adding a plugin that takes a while to load. Adding a large plugin, such as an amp simulator, could report a failure after 5 seconds even though the plugin loaded. Adding and copying plugins now waits up to 60 seconds (REAPER_FX_LOAD_TIMEOUT). If a plugin takes even longer, the tool checks the FX chain and reports the plugin as added once it is there.
+- Measuring a silent track. measure_loudness and measure_spectrum reported a silent track as a true peak of -316 dB. They now say the track is silent.
+- Measuring a hard-panned track. measure_spectrum left out correlation and balance without saying why when only one channel carries sound. It now says so.
+- How long a track plays. Both measurement tools now report audible_seconds, how long the track plays in the measured range, and add a note when it plays for less than half of it, so a guitar that only plays in the intro is not mistaken for a quiet one. REAPER_MEASURE_AUDIBLE_DB (default -60) sets the level that counts as playing.]]></changelog>
+        <source main="main">https://github.com/TwelveTake-Studios/reaper-mcp/raw/v1.15.0/reaper_mcp_bridge.lua</source>
+        <source type="effect" file="twelvetake_mcp_analyzer.jsfx">https://github.com/TwelveTake-Studios/reaper-mcp/raw/v1.15.0/twelvetake_mcp_analyzer.jsfx</source>
       </version>
     </reapack>
   </category>
