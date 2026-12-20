@@ -5,6 +5,59 @@ All notable changes to TwelveTake REAPER MCP are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.16.0] - 2026-12-20
+
+**This release needs the 1.16.0 bridge and an updated TwelveTake MCP Analyzer. After you update,
+run `uvx twelvetake-reaper-mcp@1.16.0 --install-bridge`, or `twelvetake-reaper-mcp --install-bridge`
+if you installed with pip; it installs both.** If REAPER is running the 1.7.8 bridge or later, you
+do not have to do anything in REAPER. If you installed the bridge with ReaPack, synchronize your
+packages instead. Until the bridge is updated, every tool answers with what to do.
+
+### Added
+- **Tempo and time signature changes.** `add_tempo_marker`, `set_tempo_marker` and
+  `delete_tempo_marker` change the tempo, the time signature or both, at a bar or at a time, with a
+  gradual ramp if asked. With `ramp_to_bpm` and `ramp_to_bar`, `add_tempo_marker` makes a whole
+  gradual change in one step, such as speeding up from bar 5 to reach 160 BPM at bar 9. A tempo
+  change moves the clips after it and can change their length and speed, as it does when you
+  change the tempo by hand, so each answer lists every clip that moved or changed. With
+  `keep_audio_in_place`, audio clips stay where they are while MIDI follows the new tempo.
+- **Bars and seconds.** `convert_position` converts between them through every tempo and time
+  signature change. `add_regions` marks many sections in one step, by bars or by seconds.
+- **Finding a song's sections.** `summarize_midi_by_bar` goes through a track's MIDI bar by bar:
+  the notes or drums played, the lowest and highest note, how hard they're played, and the bars
+  where the pattern changes, which is where sections usually start.
+- **Metronome and ripple editing.** `set_metronome` turns the click on or off, and
+  `set_ripple_editing` sets ripple editing to off, one track or all tracks. With nothing given, each
+  reports the current setting.
+- **Stems and section files.** `render_stems` renders one WAV file per track with each track's own
+  effects and fader, or through the master's processing as well. `render_regions` renders the
+  master mix of each region to its own file, named after the region. Every file is checked for
+  silence.
+- **Song details in the files.** `set_render_metadata` sets the title, artist, album, year, genre,
+  track number, ISRC and comment that REAPER writes into the WAV, MP3 and FLAC files it renders,
+  and turns on REAPER's "Embed metadata" option. `get_render_metadata` shows what is set.
+- **Setups you reuse.** `save_fx_chain`, `load_fx_chain` and `list_fx_chains` save and load FX
+  chains with every plugin's settings. `save_track_template`, `apply_track_template` and
+  `list_track_templates` do the same for tracks, folders included.
+- **Measuring every track at once.** `measure_tracks` measures many tracks in one pass instead of
+  one at a time, with `measure_loudness`'s figures for each, and `measure_spectrum`'s when asked.
+- **Tool groups.** `REAPER_MCP_TOOL_GROUPS` chooses which groups of tools the assistant sees:
+  tracks, mixing (FX, sends and presets), midi, editing (items, takes and selection), markers
+  (markers, regions, tempo and the metronome), automation and delivery (rendering and measuring).
+  The project, transport and undo tools are always on, and the default is every group. Some AI
+  apps accept only a limited number of tools, and turning off the groups you don't use keeps
+  REAPER MCP under that limit.
+
+### Changed
+- **Bars in markers and regions.** `add_marker` and `add_region` take bar numbers as well as
+  seconds. `get_tempo` gives each tempo marker's bar, and the new time signature where one
+  changes, with the same field names the new tempo tools use.
+
+### Fixed
+- **Timeouts while importing plugins.** When `import_fx_from_project` ran out of time loading
+  several plugins, its answer named the wrong setting to raise. It now names
+  `REAPER_FX_LOAD_TIMEOUT`.
+
 ## [1.15.0] - 2026-12-17
 
 **This release needs the 1.15.0 bridge. After you update, run

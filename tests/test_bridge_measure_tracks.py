@@ -1,0 +1,104 @@
+import pytest
+
+from test_bridge_measure import bridge  # noqa: F401
+
+pytest.importorskip("lupa")
+
+PER_INSTANCE = r"""
+instance_peaks = {[0] = 0.5, [1] = 0.25, [2] = 0.125}
+reaper.ValidatePtr2 = function(_, p)
+    for _, t in ipairs(tracks) do if t == p then return true end end
+    return false
+end
+local original = reaper.GetSetProjectInfo_String
+reaper.GetSetProjectInfo_String = function(proj, key, value, set)
+    if key == "RENDER_STATS" then
+        for _, t in ipairs(tracks) do
+            for _, fx in ipairs(t.fx) do
+                local inst = fx.analyzer and t.selected and tonumber((fx.added_as or ""):match("\n%- (%d+) "))
+                local base = inst and inst * 8192
+                if inst and (gmem[base] or 0) == 1 then
+                    local p = instance_peaks[inst]
+                    gmem[base + 1] = analyzer_protocol
+                    gmem[base + 2] = 48000; gmem[base + 3] = p; gmem[base + 4] = p
+                    gmem[base + 5] = p * 1.2; gmem[base + 6] = p * 1.2
+                    gmem[base + 7] = 100; gmem[base + 8] = 100; gmem[base + 9] = 100
+                    gmem[base + 12] = 0; gmem[base + 13] = 10; gmem[base + 14] = 48000; gmem[base + 15] = 4096
+                    gmem[base + 16] = 1536; gmem[base + 18] = 100; gmem[base + 19] = 90
+                    gmem[base + 21] = 0.1
+                end
+            end
+        end
+        local parts = {}
+        for _, t in ipairs(tracks) do
+            if t.selected then
+                local peak = t.name == "Bass" and 20 * math.log(0.25, 10) or 20 * math.log(0.5, 10)
+                if t.name == "Keys" then peak = 20 * math.log(0.125, 10) end
+                parts[#parts + 1] = "FILE:" .. t.name .. ";LENGTH:0:10.000;PEAK:" .. string.format("%.6f", peak)
+                    .. ";LUFSMMAX:-10;LUFSSMAX:-11;LUFSI:" .. (t.name == "Bass" and "-20" or "-14") .. ";LRA:3"
+            end
+        end
+        calls[#calls + 1] = {action = value, selected_count = #parts}
+        return true, table.concat(parts, ";")
+    end
+    return original(proj, key, value, set)
+end
+"""
+
+
+@pytest.fixture
+def mt(bridge):  # noqa: F811
+    bridge.run(PER_INSTANCE)
+    return bridge
+
+
+def test_every_track_is_measured_from_one_render(mt):
+    res = mt("MeasureTracks", {"audible_db": -60})
+    assert res["ok"], res
+    assert mt.eval("#calls") == 1 and mt.eval("calls[1].action") == "42438"
+    assert mt.eval("calls[1].selected_count") == 4
+    by_name = {t["name"]: t for t in res["tracks"]}
+    assert set(by_name) == {"Drums", "Bass"}
+    assert by_name["Drums"]["track_index"] == 0 and by_name["Bass"]["track_index"] == 1
+    assert by_name["Drums"]["integrated_lufs"] == -14 and by_name["Bass"]["integrated_lufs"] == -20
+    assert by_name["Bass"]["true_peak_dbtp"] == pytest.approx(20 * __import__("math").log10(0.25 * 1.2), abs=0.01)
+    assert by_name["Bass"]["audible_seconds"] == 9.0
+    assert by_name["Drums"]["true_peak_dbtp"] == pytest.approx(20 * __import__("math").log10(0.5 * 1.2), abs=0.01)
+    assert "note" not in by_name["Bass"] or "differs" not in by_name["Bass"]["note"]
+
+
+def test_helpers_are_removed_and_the_project_put_back(mt):
+    before_sel = mt.eval("tracks[1].selected")
+    mt("MeasureTracks", {"tracks": [1]})
+    assert mt.eval("#tracks") == 2
+    assert mt.eval("#tracks[1].sends") == 0 and mt.eval("#tracks[2].sends") == 0
+    assert mt.eval("tracks[1].selected") == before_sel
+    assert mt.eval("ts[1]") == 5 and mt.eval("ts[2]") == 7 and mt.eval("cursor") == 12.5
+
+
+def test_the_spectrum_is_added_only_when_asked(mt):
+    plain = mt("MeasureTracks", {"tracks": [0]})["tracks"][0]
+    assert "bands" not in plain
+    full = mt("MeasureTracks", {"tracks": [0], "spectrum": True})["tracks"][0]
+    assert "bands" in full and "correlation" in full and "integrated_lufs" in full
+
+
+def test_without_the_analyzer_loudness_still_comes_back(mt):
+    mt.run("analyzer_installed = false")
+    res = mt("MeasureTracks", {})
+    assert res["ok"] and len(res["tracks"]) == 2
+    assert "not installed" in res["note"]
+    assert "true_peak_dbtp" not in res["tracks"][0]
+    assert mt.eval("#tracks") == 2
+
+
+def test_a_range_uses_the_time_selection_render(mt):
+    mt("MeasureTracks", {"start_time": 2, "end_time": 4})
+    assert mt.eval("calls[1].action") == "42439"
+    assert not mt("MeasureTracks", {"start_time": 2})["ok"]
+
+
+def test_playback_must_be_stopped(mt):
+    mt.run("play_state = 1")
+    res = mt("MeasureTracks", {})
+    assert not res["ok"] and "Stop playback" in res["error"]

@@ -1,6 +1,7 @@
 desc:TwelveTake MCP Analyzer
 options:gmem=TwelveTake_MCP_Analyzer
-slider1:1<0,1000,1>-Protocol
+slider1:2<0,1000,1>-Protocol
+slider2:0<0,1023,1>-Instance
 
 in_pin:left
 in_pin:right
@@ -8,7 +9,9 @@ out_pin:left
 out_pin:right
 
 @init
-PROTOCOL = 1;
+PROTOCOL = 2;
+BLOCK = 8192;
+B = 0;
 N = 4096;
 HOP = 2048;
 T = 16;
@@ -21,7 +24,7 @@ FIFOR = FIFOL + N;
 COEF = FIFOR + N;
 HISTL = COEF + PH * T;
 HISTR = HISTL + 2 * T;
-G_BINS = 1024;
+G_BINS = B + 1024;
 
 function bessel_i0(x) local(sum term k) (
   sum = 1; term = 1; k = 1;
@@ -33,16 +36,16 @@ function reset_state() (
   nsamp = 0; pkl = 0; pkr = 0; tpl = 0; tpr = 0;
   sll = 0; srr = 0; slr = 0; sl = 0; sr = 0; overs = 0; frames = 0;
   fpos = 0; filled = 0; since_hop = 0; hpos = 0; hotl = 0; hotr = 0;
-  thr = gmem[20]; wlen = max(1, floor(srate * gmem[21])); wacc = 0; wn = 0; windows = 0; audible = 0;
+  thr = gmem[B + 20]; wlen = max(1, floor(srate * gmem[B + 21])); wacc = 0; wn = 0; windows = 0; audible = 0;
   memset(FIFOL, 0, N); memset(FIFOR, 0, N);
   memset(HISTL, 0, 2 * T); memset(HISTR, 0, 2 * T);
 );
 
 function flush() (
-  gmem[2] = nsamp; gmem[3] = pkl; gmem[4] = pkr; gmem[5] = tpl; gmem[6] = tpr;
-  gmem[7] = sll; gmem[8] = srr; gmem[9] = slr; gmem[10] = sl; gmem[11] = sr;
-  gmem[12] = overs; gmem[13] = frames; gmem[14] = srate; gmem[15] = N; gmem[16] = wsum2;
-  gmem[18] = windows; gmem[19] = audible;
+  gmem[B + 2] = nsamp; gmem[B + 3] = pkl; gmem[B + 4] = pkr; gmem[B + 5] = tpl; gmem[B + 6] = tpr;
+  gmem[B + 7] = sll; gmem[B + 8] = srr; gmem[B + 9] = slr; gmem[B + 10] = sl; gmem[B + 11] = sr;
+  gmem[B + 12] = overs; gmem[B + 13] = frames; gmem[B + 14] = srate; gmem[B + 15] = N; gmem[B + 16] = wsum2;
+  gmem[B + 18] = windows; gmem[B + 19] = audible;
 );
 
 function do_frame() local(i k nk idx a b c d lr li rr ri) (
@@ -99,10 +102,14 @@ loop(PH,
 run_id = -1;
 reset_state();
 
+@slider
+B = max(0, floor(slider2)) * BLOCK;
+G_BINS = B + 1024;
+
 @block
-gmem[17] != run_id ? (run_id = gmem[17]; reset_state(););
-armed = gmem[0] && play_state != 0;
-armed ? gmem[1] = PROTOCOL;
+gmem[B + 17] != run_id ? (run_id = gmem[B + 17]; reset_state(););
+armed = gmem[B] && play_state != 0;
+armed ? gmem[B + 1] = PROTOCOL;
 remaining = samplesblock;
 
 @sample

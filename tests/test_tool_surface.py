@@ -12,9 +12,9 @@ import json
 
 import reaper_mcp_server as srv
 
-CEILING_BYTES = 118_650
+CEILING_BYTES = 131_850
 
-DESCRIPTION_CEILING_BYTES = 48_150
+DESCRIPTION_CEILING_BYTES = 52_950
 
 
 def tools_list_payload():
@@ -43,8 +43,15 @@ def test_schema_titles_stay_stripped():
     root title per tool. They are annotation-only. If a future MCP SDK bump reorders
     registration so slim_tool_schemas() runs too early, this catches it.
     """
-    blob = json.dumps([t["inputSchema"] for t in tools_list_payload()])
-    assert '"title"' not in blob
+    def titles(node):
+        if isinstance(node, dict):
+            found = [node["title"]] if isinstance(node.get("title"), str) else []
+            return found + [t for value in node.values() for t in titles(value)]
+        if isinstance(node, list):
+            return [t for value in node for t in titles(value)]
+        return []
+
+    assert titles([t["inputSchema"] for t in tools_list_payload()]) == []
 
 
 def test_slimming_is_idempotent():

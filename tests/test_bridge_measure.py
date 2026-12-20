@@ -16,7 +16,7 @@ clock = 1000
 gmem = {}
 calls = {}
 analyzer_installed = true
-analyzer_protocol = 1
+analyzer_protocol = 2
 stats_text = nil
 play_state = 0
 fail_render = false
@@ -508,7 +508,7 @@ def test_a_track_measurement_adds_the_analyzer_without_an_undo_point(bridge, bef
     assert bridge.eval("last_chunk_isundo") is False
     chunk = bridge.eval("last_chunk")
     assert '<JS "TwelveTake/twelvetake_mcp_analyzer.jsfx" ""' in chunk
-    assert "\n- - - - " in chunk and "\n1 " not in chunk
+    assert "\n- 0 - - - " in chunk and "\n1 " not in chunk
     assert bridge.eval("fx_added") is None
 
 

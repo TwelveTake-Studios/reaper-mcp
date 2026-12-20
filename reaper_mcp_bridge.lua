@@ -4,7 +4,7 @@
 -- - All DSL (Domain Specific Language) functions for natural language control
 -- Profile selection is handled by the Python MCP server, not this bridge
 
-local BRIDGE_VERSION = "1.15.0"
+local BRIDGE_VERSION = "1.16.0"
 local BRIDGE_SOURCE = debug and debug.getinfo and debug.getinfo(1, "S").source or ""
 local BRIDGE_PATH = BRIDGE_SOURCE:sub(1, 1) == "@" and BRIDGE_SOURCE:sub(2) or ""
 local INSTANCE_SECTION = "TwelveTake_REAPER_MCP"
@@ -2885,7 +2885,7 @@ end
 
 -- Audio measurement
 
-local ANALYZER_PROTOCOL = 1
+local ANALYZER_PROTOCOL = 2
 local ANALYZER_GMEM = "TwelveTake_MCP_Analyzer"
 local ANALYZER_BIN_BASE = 1024
 local ANALYZER_BINS = 2049
@@ -2896,7 +2896,7 @@ local ANALYZER_FILES = {
 local ANALYZER_HINT = "Install it with: twelvetake-reaper-mcp --install-bridge (ReaPack users: Extensions > ReaPack > Synchronize packages)"
 local MEASURE_HELPER_NAME = "__twelvetake_measure__"
 local OCTAVE_CENTERS = {31.5, 63, 125, 250, 500, 1000, 2000, 4000, 8000, 16000}
-local audible = {window_s = 0.1, default_db = -60, silent_dbfs = -144}
+local audible = {window_s = 0.1, default_db = -60, silent_dbfs = -144, block = 8192}
 
 local function finite(x)
     return type(x) == "number" and x == x and x ~= math.huge and x ~= -math.huge
@@ -3053,18 +3053,19 @@ local function master_output_altered(master)
     return false
 end
 
-local function add_analyzer_quietly(helper, rel)
+local function add_analyzer_quietly(helper, rel, instance)
     local ok, chunk = reaper.GetTrackStateChunk(helper, "", false)
     if not ok or chunk:find("<FXCHAIN", 1, true) then return -1 end
     local fxchain = "<FXCHAIN\nSHOW 0\nLASTSEL 0\nDOCKED 0\nBYPASS 0 0 0\n<JS \"" .. rel .. "\" \"\"\n"
-        .. string.rep("- ", 64) .. "\n>\nFLOATPOS 0 0 0 0\nWAK 0 0\n>\n"
+        .. "- " .. tostring(math.floor(instance or 0)) .. " " .. string.rep("- ", 62) .. "\n>\nFLOATPOS 0 0 0 0\nWAK 0 0\n>\n"
     local replaced, count = chunk:gsub(">%s*$", fxchain .. ">")
     if count ~= 1 or not reaper.SetTrackStateChunk(helper, replaced, false) then return -1 end
     return reaper.TrackFX_GetCount(helper) == 1 and 0 or -1
 end
 
-local function read_analyzer()
-    local g = reaper.gmem_read
+local function read_analyzer(base)
+    base = base or 0
+    local function g(i) return reaper.gmem_read(base + i) end
     local n_fft = g(15)
     local bins = math.floor(n_fft / 2 + 0.5) + 1
     local pl, pr, cross = {}, {}, {}
@@ -3303,9 +3304,7 @@ function audible.one_side_note(side)
     return "Only the " .. side .. " channel carries sound, so correlation and balance do not apply."
 end
 
-local function MeasureLoudness(track_index, item_index, start_t, end_t, audible_db)
-    local m, err = measure_target(track_index, item_index, start_t, end_t, true, audible_db)
-    if not m then return err end
+function audible.loudness_out(m)
     local s = m.stats
     local out = {
         ok = true, target = m.target, duration = round_to(s.length, 3),
@@ -3330,13 +3329,7 @@ local function MeasureLoudness(track_index, item_index, start_t, end_t, audible_
     return out
 end
 
-local function MeasureSpectrum(track_index, item_index, start_t, end_t, audible_db)
-    if not analyzer_path() then
-        return {ok = false, error = "The TwelveTake MCP Analyzer is not installed", hint = ANALYZER_HINT}
-    end
-    local m, err = measure_target(track_index, item_index, start_t, end_t, true, audible_db)
-    if not m then return err end
-    if not m.analyzer then return {ok = false, error = m.note or "The analyzer did not run"} end
+function audible.spectrum_out(m)
     local a = m.analyzer
     local out = {ok = true, target = m.target, duration = round_to(m.stats.length, 3)}
     if audible.is_silent(m) then
@@ -3370,6 +3363,22 @@ local function MeasureSpectrum(track_index, item_index, start_t, end_t, audible_
     out.note = audible.join_notes(m.note, out.note, stereo.only and audible.one_side_note(stereo.only), audible_note)
     out.missing_files = m.missing_files
     return out
+end
+
+local function MeasureLoudness(track_index, item_index, start_t, end_t, audible_db)
+    local m, err = measure_target(track_index, item_index, start_t, end_t, true, audible_db)
+    if not m then return err end
+    return audible.loudness_out(m)
+end
+
+local function MeasureSpectrum(track_index, item_index, start_t, end_t, audible_db)
+    if not analyzer_path() then
+        return {ok = false, error = "The TwelveTake MCP Analyzer is not installed", hint = ANALYZER_HINT}
+    end
+    local m, err = measure_target(track_index, item_index, start_t, end_t, true, audible_db)
+    if not m then return err end
+    if not m.analyzer then return {ok = false, error = m.note or "The analyzer did not run"} end
+    return audible.spectrum_out(m)
 end
 
 DSL_FUNCTIONS.MeasureLoudness = MeasureLoudness
@@ -4520,6 +4529,1417 @@ local function install_mixing_and_editing()
     DSL_FUNCTIONS.MessageOpen = MessageOpen
 end
 install_mixing_and_editing()
+
+-- ============================================================================
+-- TIMING AND DELIVERY (1.16.0)
+-- ============================================================================
+
+do
+    local install = function()
+    local RIPPLE = {off = 40309, track = 40310, all = 40311}
+    local METRONOME_ON, METRONOME_OFF, METRONOME_TOGGLE = 41745, 41746, 40364
+    local EMBED_METADATA = 512
+    local USERS_RENDER_OPTIONS = 256 | 512 | 1024 | 2048
+    local POST_OFF = 4 << 16
+    local NOTE_NAMES = {"C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"}
+    local METADATA = {
+        title = {"INFO:INAM", "ID3:TIT2", "VORBIS:TITLE"},
+        artist = {"INFO:IART", "ID3:TPE1", "VORBIS:ARTIST"},
+        album = {"INFO:IPRD", "ID3:TALB", "VORBIS:ALBUM"},
+        year = {"INFO:ICRD", "ID3:TYER", "VORBIS:DATE"},
+        genre = {"INFO:IGNR", "ID3:TCON", "VORBIS:GENRE"},
+        track_number = {"INFO:ITRK", "ID3:TRCK", "VORBIS:TRACKNUMBER"},
+        isrc = {"INFO:ISRC", "ID3:TSRC", "VORBIS:ISRC"},
+        comment = {"INFO:ICMT", "ID3:COMM", "VORBIS:COMMENT"},
+    }
+    local METADATA_ORDER = {"title", "artist", "album", "year", "genre", "track_number", "isrc", "comment"}
+    local GM_DRUMS = {
+        [35] = "Acoustic Bass Drum", [36] = "Bass Drum 1", [37] = "Side Stick", [38] = "Acoustic Snare",
+        [39] = "Hand Clap", [40] = "Electric Snare", [41] = "Low Floor Tom", [42] = "Closed Hi-Hat",
+        [43] = "High Floor Tom", [44] = "Pedal Hi-Hat", [45] = "Low Tom", [46] = "Open Hi-Hat",
+        [47] = "Low-Mid Tom", [48] = "Hi-Mid Tom", [49] = "Crash Cymbal 1", [50] = "High Tom",
+        [51] = "Ride Cymbal 1", [52] = "Chinese Cymbal", [53] = "Ride Bell", [54] = "Tambourine",
+        [55] = "Splash Cymbal", [56] = "Cowbell", [57] = "Crash Cymbal 2", [58] = "Vibraslap",
+        [59] = "Ride Cymbal 2", [60] = "Hi Bongo", [61] = "Low Bongo", [62] = "Mute Hi Conga",
+        [63] = "Open Hi Conga", [64] = "Low Conga", [65] = "High Timbale", [66] = "Low Timbale",
+        [67] = "High Agogo", [68] = "Low Agogo", [69] = "Cabasa", [70] = "Maracas",
+        [71] = "Short Whistle", [72] = "Long Whistle", [73] = "Short Guiro", [74] = "Long Guiro",
+        [75] = "Claves", [76] = "Hi Wood Block", [77] = "Low Wood Block", [78] = "Mute Cuica",
+        [79] = "Open Cuica", [80] = "Mute Triangle", [81] = "Open Triangle",
+    }
+
+    local function fail(message) return {ok = false, error = message} end
+
+    local function settings_of(s) return type(s) == "table" and s or {} end
+
+    local function bar_offset()
+        if not reaper.get_config_var_string then return 0 end
+        local known, value = reaper.get_config_var_string("projmeasoffs")
+        return known and math.floor(tonumber(value) or 0) or 0
+    end
+
+    local function time_of_bar(bar, beat)
+        local measure = bar - 1 - bar_offset()
+        return reaper.TimeMap2_beatsToTime(0, (beat or 1) - 1, measure), measure
+    end
+
+    local function describe_time(t)
+        local beats, measures = reaper.TimeMap2_timeToBeats(0, t)
+        local num, den, bpm = reaper.TimeMap_GetTimeSigAtTime(0, t)
+        return {seconds = round_to(t, 6), bar = math.floor(measures) + 1 + bar_offset(),
+                beat = round_to(beats + 1, 4), numerator = num, denominator = den, bpm = round_to(bpm, 4)}
+    end
+
+    local function first_bar() return 1 + bar_offset() end
+
+    local function check_bar(value, label)
+        if not whole(value) then return label .. " must be a whole bar number (got " .. tostring(value) .. ")" end
+        if value < first_bar() then
+            return label .. " must be " .. first_bar() .. " or later, the project's first bar (got " .. tostring(value) .. ")"
+        end
+        return nil
+    end
+
+    local function tempo_list()
+        local list = as_array({})
+        local offset = bar_offset()
+        for i = 0, reaper.CountTempoTimeSigMarkers(0) - 1 do
+            local ok, time, measure, beat, bpm, num, den, linear = reaper.GetTempoTimeSigMarker(0, i)
+            if ok then
+                local entry = {index = i, position = round_to(time, 6), bar = math.floor(measure) + 1 + offset,
+                               beat = round_to(beat + 1, 4), bpm = round_to(bpm, 4), ramp = linear and true or false}
+                if num and num > 0 then
+                    entry.numerator = num
+                    entry.denominator = den
+                end
+                list[#list + 1] = entry
+            end
+        end
+        return list
+    end
+
+    local function item_snapshot()
+        local snap = {}
+        for ti = 0, reaper.CountTracks(0) - 1 do
+            local tr = reaper.GetTrack(0, ti)
+            for ii = 0, reaper.CountTrackMediaItems(tr) - 1 do
+                local it = reaper.GetTrackMediaItem(tr, ii)
+                local active = reaper.GetActiveTake(it)
+                local rates = {}
+                for k = 0, reaper.CountTakes(it) - 1 do
+                    local tk = reaper.GetTake(it, k)
+                    rates[k] = tk and reaper.GetMediaItemTakeInfo_Value(tk, "D_PLAYRATE") or 1
+                end
+                snap[#snap + 1] = {
+                    item = it, track = ti, index = ii, rates = rates,
+                    pos = reaper.GetMediaItemInfo_Value(it, "D_POSITION"),
+                    len = reaper.GetMediaItemInfo_Value(it, "D_LENGTH"),
+                    rate = active and reaper.GetMediaItemTakeInfo_Value(active, "D_PLAYRATE") or 1,
+                    midi = active ~= nil and reaper.TakeIsMIDI(active) or false,
+                }
+            end
+        end
+        return snap
+    end
+
+    local function differs(a, b) return math.abs((a or 0) - (b or 0)) > 1e-6 end
+
+    local function tempo_change(keep, change)
+        local before = item_snapshot()
+        local done, err = change()
+        if not done then return fail(err or "REAPER did not change the tempo map") end
+        reaper.UpdateTimeline()
+        local moved, kept = as_array({}), 0
+        for _, s in ipairs(before) do
+            if reaper.ValidatePtr2(0, s.item, "MediaItem*") then
+                local it = s.item
+                local active = reaper.GetActiveTake(it)
+                local pos = reaper.GetMediaItemInfo_Value(it, "D_POSITION")
+                local len = reaper.GetMediaItemInfo_Value(it, "D_LENGTH")
+                local rate = active and reaper.GetMediaItemTakeInfo_Value(active, "D_PLAYRATE") or 1
+                if differs(pos, s.pos) or differs(len, s.len) or differs(rate, s.rate) then
+                    if keep and not s.midi then
+                        reaper.SetMediaItemInfo_Value(it, "D_POSITION", s.pos)
+                        reaper.SetMediaItemInfo_Value(it, "D_LENGTH", s.len)
+                        for k, r in pairs(s.rates) do
+                            local tk = reaper.GetTake(it, k)
+                            if tk then reaper.SetMediaItemTakeInfo_Value(tk, "D_PLAYRATE", r) end
+                        end
+                        kept = kept + 1
+                    else
+                        moved[#moved + 1] = {
+                            track_index = s.track, item_index = s.index, midi = s.midi,
+                            position_before = round_to(s.pos, 6), position = round_to(pos, 6),
+                            length_before = round_to(s.len, 6), length = round_to(len, 6),
+                            rate_before = round_to(s.rate, 6), rate = round_to(rate, 6),
+                        }
+                    end
+                end
+            end
+        end
+        reaper.UpdateArrange()
+        return {ok = true, tempo_markers = tempo_list(), moved = moved, kept_in_place = kept}
+    end
+
+    local function check_tempo_values(s)
+        if s.bpm ~= nil and (not finite(s.bpm) or s.bpm <= 0 or s.bpm > 960) then
+            return "bpm must be above 0 and at most 960 (got " .. tostring(s.bpm) .. ")"
+        end
+        if (s.numerator == nil) ~= (s.denominator == nil) then
+            return "Give numerator and denominator together"
+        end
+        if s.numerator ~= nil then
+            if not whole(s.numerator) or s.numerator < 1 or s.numerator > 255 then
+                return "numerator must be a whole number from 1 to 255 (got " .. tostring(s.numerator) .. ")"
+            end
+            local d = s.denominator
+            if not whole(d) or d < 1 or d > 64 or (d & (d - 1)) ~= 0 then
+                return "denominator must be 1, 2, 4, 8, 16, 32 or 64 (got " .. tostring(d) .. ")"
+            end
+        end
+        if s.bar ~= nil and s.position ~= nil then return "Give bar or position, not both" end
+        if s.bar ~= nil then
+            local err = check_bar(s.bar, "bar")
+            if err then return err end
+        end
+        if s.position ~= nil and (not finite(s.position) or s.position < 0) then
+            return "position must be 0 or more seconds (got " .. tostring(s.position) .. ")"
+        end
+        return nil
+    end
+
+    local function marker_at(time)
+        for i = 0, reaper.CountTempoTimeSigMarkers(0) - 1 do
+            local ok, t = reaper.GetTempoTimeSigMarker(0, i)
+            if ok and math.abs(t - time) < 1e-6 then return i end
+        end
+        return nil
+    end
+
+    local function ramp_check(result, s)
+        if not result.ok or s.ramp ~= true or result.marker_index == nil then return result end
+        local _, _, _, _, _, _, _, linear = reaper.GetTempoTimeSigMarker(0, result.marker_index)
+        if linear then return result end
+        local after = result.tempo_markers[result.marker_index + 2]
+        result.ok = false
+        if after then
+            result.error = "The ramp was not set: a ramp moves toward the next tempo marker's tempo, and the marker at bar "
+                .. after.bar .. " changes only the time signature. Give that marker a bpm, or make the whole change in one step "
+                .. "with add_tempo_marker's ramp_to_bpm and ramp_to_bar. Any other change asked for was made."
+        else
+            result.error = "The ramp was not set: a ramp needs a later tempo marker to move toward. Use add_tempo_marker's "
+                .. "ramp_to_bpm and ramp_to_bar to say where it ends. Any other change asked for was made."
+        end
+        return result
+    end
+
+    local function AddTempoMarker(s)
+        s = settings_of(s)
+        local err = check_tempo_values(s)
+        if err then return fail(err) end
+        if s.bar == nil and s.position == nil then return fail("Give bar or position for the tempo change") end
+        local gradual = s.ramp_to_bpm ~= nil or s.ramp_to_bar ~= nil
+        if gradual then
+            if s.ramp_to_bpm == nil or s.ramp_to_bar == nil then
+                return fail("Give ramp_to_bpm and ramp_to_bar together")
+            end
+            if not finite(s.ramp_to_bpm) or s.ramp_to_bpm <= 0 or s.ramp_to_bpm > 960 then
+                return fail("ramp_to_bpm must be above 0 and at most 960 (got " .. tostring(s.ramp_to_bpm) .. ")")
+            end
+            local bar_err = check_bar(s.ramp_to_bar, "ramp_to_bar")
+            if bar_err then return fail(bar_err) end
+        elseif s.bpm == nil and s.numerator == nil then
+            return fail("Give bpm, a time signature, or both")
+        end
+        local time, measure
+        if s.bar ~= nil then time, measure = time_of_bar(s.bar) else time = s.position end
+        if gradual then
+            local end_time, end_measure = time_of_bar(s.ramp_to_bar)
+            if end_time <= time + 1e-6 then
+                return fail("ramp_to_bar must come after the start of the change (bar " .. s.ramp_to_bar
+                    .. " starts at " .. round_to(end_time, 3) .. " s)")
+            end
+            for i = 0, reaper.CountTempoTimeSigMarkers(0) - 1 do
+                local _, t, m = reaper.GetTempoTimeSigMarker(0, i)
+                if t > time + 1e-6 and t < end_time - 1e-6 then
+                    return fail("The tempo marker at bar " .. (math.floor(m) + 1 + bar_offset()) .. " (marker_index "
+                        .. i .. ") lies inside the ramp. Delete or move it first, or end the ramp at that bar.")
+                end
+            end
+            if s.bpm == nil then
+                local _, _, here = reaper.TimeMap_GetTimeSigAtTime(0, time)
+                s.bpm = here
+            end
+            s.ramp = true
+            local result = tempo_change(s.keep_audio_in_place, function()
+                local at_end = marker_at(end_time)
+                local done
+                if at_end then
+                    local _, t, _, _, _, n, d, lin = reaper.GetTempoTimeSigMarker(0, at_end)
+                    if not (n and n > 0) then n, d = 0, 0 end
+                    done = reaper.SetTempoTimeSigMarker(0, at_end, t, -1, -1, s.ramp_to_bpm, n, d, lin and true or false)
+                else
+                    done = reaper.SetTempoTimeSigMarker(0, -1, -1, end_measure, 0, s.ramp_to_bpm, 0, 0, false)
+                end
+                if not done then return false, "REAPER did not set the tempo at bar " .. s.ramp_to_bar end
+                reaper.UpdateTimeline()
+                local at_start = marker_at(time)
+                local num, den = s.numerator or 0, s.denominator or 0
+                if at_start then
+                    local _, t, _, _, _, n, d = reaper.GetTempoTimeSigMarker(0, at_start)
+                    if s.numerator == nil and n and n > 0 then num, den = n, d end
+                    return reaper.SetTempoTimeSigMarker(0, at_start, t, -1, -1, s.bpm, num, den, true)
+                end
+                if measure then
+                    return reaper.SetTempoTimeSigMarker(0, -1, -1, measure, 0, s.bpm, num, den, true)
+                end
+                return reaper.SetTempoTimeSigMarker(0, -1, time, -1, -1, s.bpm, num, den, true)
+            end)
+            if result.ok then
+                result.marker_index = marker_at(time)
+                result.ramp_end_index = marker_at((time_of_bar(s.ramp_to_bar)))
+            end
+            return ramp_check(result, s)
+        end
+        local existing = marker_at(time)
+        local result = tempo_change(s.keep_audio_in_place, function()
+            local num, den = s.numerator or 0, s.denominator or 0
+            if existing then
+                local _, t, _, _, bpm, cur_num, cur_den, linear = reaper.GetTempoTimeSigMarker(0, existing)
+                if s.numerator == nil and cur_num and cur_num > 0 then num, den = cur_num, cur_den end
+                local ramp = linear
+                if s.ramp ~= nil then ramp = s.ramp end
+                return reaper.SetTempoTimeSigMarker(0, existing, t, -1, -1, s.bpm or bpm, num, den, ramp and true or false)
+            end
+            if measure then
+                return reaper.SetTempoTimeSigMarker(0, -1, -1, measure, 0, s.bpm or 0, num, den, s.ramp and true or false)
+            end
+            return reaper.SetTempoTimeSigMarker(0, -1, time, -1, -1, s.bpm or 0, num, den, s.ramp and true or false)
+        end)
+        if result.ok then
+            result.marker_index = marker_at(time)
+            result.replaced_existing = existing ~= nil
+        end
+        return ramp_check(result, s)
+    end
+
+    local function tempo_index(index)
+        local count = reaper.CountTempoTimeSigMarkers(0)
+        if not whole(index) or index < 0 or index >= count then
+            if count == 0 then return "The project has no tempo markers" end
+            return "marker_index must be from 0 to " .. (count - 1) .. " (got " .. tostring(index) .. ")"
+        end
+        return nil
+    end
+
+    local function SetTempoMarker(index, s)
+        s = settings_of(s)
+        local err = tempo_index(index) or check_tempo_values(s)
+        if err then return fail(err) end
+        if s.bpm == nil and s.numerator == nil and s.bar == nil and s.position == nil and s.ramp == nil then
+            return fail("Nothing to change: give bpm, bar, position, numerator and denominator, or ramp")
+        end
+        local _, time, _, _, bpm, num, den, linear = reaper.GetTempoTimeSigMarker(0, index)
+        local new_num, new_den = 0, 0
+        if s.numerator ~= nil then new_num, new_den = s.numerator, s.denominator
+        elseif num and num > 0 then new_num, new_den = num, den end
+        local ramp = linear
+        if s.ramp ~= nil then ramp = s.ramp end
+        local target = time
+        local result = tempo_change(s.keep_audio_in_place, function()
+            if s.bar ~= nil then
+                local t, measure = time_of_bar(s.bar)
+                target = t
+                return reaper.SetTempoTimeSigMarker(0, index, -1, measure, 0, s.bpm or bpm, new_num, new_den, ramp and true or false)
+            end
+            if s.position ~= nil then target = s.position end
+            return reaper.SetTempoTimeSigMarker(0, index, target, -1, -1, s.bpm or bpm, new_num, new_den, ramp and true or false)
+        end)
+        if result.ok then result.marker_index = marker_at(target) end
+        return ramp_check(result, s)
+    end
+
+    local function DeleteTempoMarker(index, keep)
+        local err = tempo_index(index)
+        if err then return fail(err) end
+        return tempo_change(keep, function()
+            return reaper.DeleteTempoTimeSigMarker(0, index)
+        end)
+    end
+
+    local function ConvertPosition(s)
+        s = settings_of(s)
+        if (s.seconds == nil) == (s.bar == nil) then return fail("Give seconds or bar") end
+        if s.seconds ~= nil then
+            if not finite(s.seconds) or s.seconds < 0 then
+                return fail("seconds must be 0 or more (got " .. tostring(s.seconds) .. ")")
+            end
+            local out = describe_time(s.seconds)
+            out.ok = true
+            return out
+        end
+        local err = check_bar(s.bar, "bar")
+        if err then return fail(err) end
+        local beat = s.beat or 1
+        local _, measure = time_of_bar(s.bar)
+        local _, _, _, num = reaper.TimeMap_GetMeasureInfo(0, measure)
+        if not finite(beat) or beat < 1 or (num and num > 0 and beat >= num + 1) then
+            return fail("beat must be from 1 to below " .. tostring((num or 4) + 1) .. " in bar " .. s.bar .. " (got " .. tostring(beat) .. ")")
+        end
+        local out = describe_time(time_of_bar(s.bar, beat))
+        out.ok = true
+        return out
+    end
+
+    local function SetMetronome(s)
+        local enabled = settings_of(s).enabled
+        if enabled ~= nil then reaper.Main_OnCommand(enabled and METRONOME_ON or METRONOME_OFF, 0) end
+        return {ok = true, enabled = reaper.GetToggleCommandState(METRONOME_TOGGLE) == 1}
+    end
+
+    local function ripple_mode()
+        for mode, id in pairs(RIPPLE) do
+            if reaper.GetToggleCommandState(id) == 1 then return mode end
+        end
+        return "off"
+    end
+
+    local function SetRippleEditing(s)
+        local mode = settings_of(s).mode
+        if mode ~= nil then
+            local id = RIPPLE[mode]
+            if not id then return fail("mode must be off, track or all (got " .. tostring(mode) .. ")") end
+            reaper.Main_OnCommand(id, 0)
+        end
+        return {ok = true, mode = ripple_mode()}
+    end
+
+    local function file_size(path)
+        local f = io.open(path, "rb")
+        if not f then return nil end
+        local size = f:seek("end")
+        f:close()
+        return size
+    end
+
+    local function safe_file_name(name)
+        local cleaned = tostring(name or ""):gsub('[\\/:%*%?"<>|]', "-"):gsub("^%s+", ""):gsub("%s+$", "")
+        return cleaned
+    end
+
+    local function render_state()
+        local saved = {strings = {}, values = {}}
+        for _, key in ipairs({"RENDER_FILE", "RENDER_PATTERN", "RENDER_FORMAT"}) do
+            saved.strings[key] = select(2, reaper.GetSetProjectInfo_String(0, key, "", false)) or ""
+        end
+        for _, key in ipairs({"RENDER_SETTINGS", "RENDER_BOUNDSFLAG", "RENDER_STARTPOS", "RENDER_ENDPOS",
+                              "RENDER_ADDTOPROJ", "RENDER_NORMALIZE"}) do
+            saved.values[key] = reaper.GetSetProjectInfo(0, key, 0, false)
+        end
+        local tracks = {}
+        for i = 0, reaper.CountTracks(0) - 1 do
+            local t = reaper.GetTrack(0, i)
+            tracks[#tracks + 1] = {t, reaper.IsTrackSelected(t)}
+        end
+        saved.tracks = tracks
+        return function()
+            for key, value in pairs(saved.strings) do reaper.GetSetProjectInfo_String(0, key, value, true) end
+            for key, value in pairs(saved.values) do reaper.GetSetProjectInfo(0, key, value, true) end
+            for _, e in ipairs(saved.tracks) do
+                if reaper.ValidatePtr2(0, e[1], "MediaTrack*") then reaper.SetTrackSelected(e[1], e[2]) end
+            end
+        end, saved
+    end
+
+    local function prepare_render(saved, folder, pattern, source, start_t, end_t, skip_post)
+        reaper.GetSetProjectInfo_String(0, "RENDER_FILE", folder, true)
+        reaper.GetSetProjectInfo_String(0, "RENDER_PATTERN", pattern, true)
+        reaper.GetSetProjectInfo_String(0, "RENDER_FORMAT", "evaw", true)
+        local prev = math.floor(saved.values.RENDER_SETTINGS or 0)
+        reaper.GetSetProjectInfo(0, "RENDER_SETTINGS", (prev & USERS_RENDER_OPTIONS) | source, true)
+        reaper.GetSetProjectInfo(0, "RENDER_ADDTOPROJ", math.floor(saved.values.RENDER_ADDTOPROJ or 0) & ~3, true)
+        local post = math.floor(saved.values.RENDER_NORMALIZE or 0)
+        reaper.GetSetProjectInfo(0, "RENDER_NORMALIZE", skip_post and (post | POST_OFF) or post, true)
+        if start_t and end_t then
+            reaper.GetSetProjectInfo(0, "RENDER_BOUNDSFLAG", 0, true)
+            reaper.GetSetProjectInfo(0, "RENDER_STARTPOS", start_t, true)
+            reaper.GetSetProjectInfo(0, "RENDER_ENDPOS", end_t, true)
+        else
+            reaper.GetSetProjectInfo(0, "RENDER_BOUNDSFLAG", 1, true)
+        end
+        local _, targets = reaper.GetSetProjectInfo_String(0, "RENDER_TARGETS", "", false)
+        local list = {}
+        for t in tostring(targets or ""):gmatch("[^;]+") do list[#list + 1] = t end
+        return list
+    end
+
+    local function clear_targets(targets, overwrite)
+        local existing = {}
+        for _, t in ipairs(targets) do
+            if file_size(t) then existing[#existing + 1] = t end
+        end
+        if #existing > 0 and not overwrite then
+            return "These files already exist: " .. table.concat(existing, "; ")
+                .. ". Pass overwrite=true to replace them, or render to another folder."
+        end
+        for _, t in ipairs(existing) do
+            os.remove(t)
+            if file_size(t) then return "Could not replace " .. t .. " (is it open in another program?)" end
+        end
+        return nil
+    end
+
+    local function run_render()
+        local ok, err = pcall(reaper.Main_OnCommand, 42230, 0)
+        if not ok then return "Render failed: " .. tostring(err) end
+        return nil
+    end
+
+    local function describe_file(path)
+        local entry = {file = path}
+        local size = file_size(path)
+        if not size or size == 0 then
+            entry.missing = true
+            return entry
+        end
+        local peak = rendered_file_peak(path, nil)
+        if peak then
+            entry.silent = peak.silent
+            entry.peak_dbfs = peak.peak_dbfs
+        end
+        return entry
+    end
+
+    local function check_range(s)
+        if (s.start_time == nil) ~= (s.end_time == nil) then return "Give start_time and end_time together" end
+        if s.start_time ~= nil then
+            if not finite(s.start_time) or not finite(s.end_time) or s.start_time < 0 or s.end_time <= s.start_time then
+                return "end_time must be later than start_time, and both 0 or more"
+            end
+        end
+        return nil
+    end
+
+    local function track_display_name(track)
+        local _, name = reaper.GetSetMediaTrackInfo_String(track, "P_NAME", "", false)
+        return name or ""
+    end
+
+    local function RenderStems(s)
+        s = settings_of(s)
+        local folder = s.folder
+        if type(folder) ~= "string" or folder == "" then return fail("output_folder must be a folder path") end
+        local err = check_range(s)
+        if err then return fail(err) end
+        local chosen
+        if s.tracks then
+            local listed, lerr = listed_tracks(s.tracks, false)
+            if not listed then return fail(lerr) end
+            chosen = listed
+        else
+            chosen = {}
+            for i = 0, reaper.CountTracks(0) - 1 do
+                local t = reaper.GetTrack(0, i)
+                if reaper.CountTrackMediaItems(t) > 0 then chosen[#chosen + 1] = {index = i, track = t} end
+            end
+            if #chosen == 0 then return fail("No track has items to render") end
+        end
+        table.sort(chosen, function(a, b) return a.index < b.index end)
+        local pattern = s.pattern or "$track"
+        local seen, repeated = {}, false
+        for _, c in ipairs(chosen) do
+            local key = track_display_name(c.track):lower()
+            if seen[key] then repeated = true end
+            seen[key] = true
+        end
+        if repeated and pattern == "$track" then pattern = "$tracknumber $track" end
+        reaper.RecursiveCreateDirectory(folder, 0)
+
+        local restore, saved = render_state()
+        local function select_only(list)
+            for i = 0, reaper.CountTracks(0) - 1 do reaper.SetTrackSelected(reaper.GetTrack(0, i), false) end
+            for _, c in ipairs(list) do reaper.SetTrackSelected(c.track, true) end
+        end
+        local passes = {}
+        if s.through_master then
+            for _, c in ipairs(chosen) do passes[#passes + 1] = {tracks = {c}, source = 128} end
+        else
+            passes[1] = {tracks = chosen, source = 3}
+        end
+        local problem
+        for _, pass in ipairs(passes) do
+            select_only(pass.tracks)
+            pass.targets = prepare_render(saved, folder, pattern, pass.source, s.start_time, s.end_time, s.skip_postprocessing)
+            if #pass.targets ~= #pass.tracks then
+                problem = "REAPER planned " .. #pass.targets .. " files for " .. #pass.tracks .. " tracks"
+                break
+            end
+        end
+        if not problem then
+            local all = {}
+            for _, pass in ipairs(passes) do for _, t in ipairs(pass.targets) do all[#all + 1] = t end end
+            problem = clear_targets(all, s.overwrite)
+        end
+        if problem then
+            restore()
+            return fail(problem)
+        end
+        bring_media_online()
+        local missing_files = missing_media()
+        for _, pass in ipairs(passes) do
+            select_only(pass.tracks)
+            prepare_render(saved, folder, pattern, pass.source, s.start_time, s.end_time, s.skip_postprocessing)
+            problem = run_render()
+            if problem then break end
+        end
+        restore()
+        if problem then return fail(problem) end
+        local stems, silent, missing = as_array({}), {}, {}
+        for _, pass in ipairs(passes) do
+            for k, c in ipairs(pass.tracks) do
+                local entry = describe_file(pass.targets[k])
+                entry.track_index = c.index
+                entry.track_name = track_display_name(c.track)
+                if entry.silent then silent[#silent + 1] = entry.track_name end
+                if entry.missing then missing[#missing + 1] = entry.track_name end
+                stems[#stems + 1] = entry
+            end
+        end
+        local notes = {}
+        if #missing > 0 then notes[#notes + 1] = "No file was written for " .. table.concat(missing, ", ") .. "." end
+        if #silent > 0 then
+            notes[#notes + 1] = "These stems are silent: " .. table.concat(silent, ", ")
+                .. ". Check that those tracks play in the range (muted, empty or a plugin that had not loaded)."
+        end
+        local result = {ok = #missing == 0, folder = folder, stems = stems, through_master = s.through_master and true or false,
+                        missing_files = missing_files, render_speed = slow_render_speed()}
+        if #notes > 0 then result.note = table.concat(notes, " ") end
+        if #missing > 0 then result.error = result.note end
+        return result
+    end
+
+    local function project_regions()
+        local list = {}
+        local _, markers, regions = reaper.CountProjectMarkers(0)
+        for i = 0, markers + regions - 1 do
+            local ok, isrgn, pos, rgnend, name, number = reaper.EnumProjectMarkers(i)
+            if ok and isrgn then list[#list + 1] = {index = number, name = name or "", start = pos, ["end"] = rgnend} end
+        end
+        return list
+    end
+
+    local function RenderRegions(s)
+        s = settings_of(s)
+        local folder = s.folder
+        if type(folder) ~= "string" or folder == "" then return fail("output_folder must be a folder path") end
+        local all = project_regions()
+        if #all == 0 then return fail("The project has no regions") end
+        local chosen = {}
+        if s.regions then
+            if type(s.regions) ~= "table" or #s.regions == 0 then return fail("region_indices must list at least one region") end
+            local by_number = {}
+            for _, r in ipairs(all) do by_number[r.index] = r end
+            for _, n in ipairs(s.regions) do
+                if not by_number[n] then return fail("No region numbered " .. tostring(n)) end
+                chosen[#chosen + 1] = by_number[n]
+            end
+        else
+            chosen = all
+        end
+        local counts = {}
+        for _, r in ipairs(chosen) do
+            local key = r.name:lower()
+            counts[key] = (counts[key] or 0) + 1
+        end
+        for _, r in ipairs(chosen) do
+            local name
+            if s.pattern then
+                name = s.pattern:gsub("%$regionnumber", tostring(r.index)):gsub("%$region", function() return r.name end)
+            elseif r.name == "" then
+                name = "Region " .. r.index
+            elseif counts[r.name:lower()] > 1 then
+                name = r.index .. " " .. r.name
+            else
+                name = r.name
+            end
+            r.file_name = safe_file_name(name)
+            if r.file_name == "" then r.file_name = "Region " .. r.index end
+        end
+        reaper.RecursiveCreateDirectory(folder, 0)
+        local tail = finite(s.tail) and s.tail > 0 and s.tail or 0
+        local restore, saved = render_state()
+        local targets, problem = {}, nil
+        for _, r in ipairs(chosen) do
+            r.targets = prepare_render(saved, folder, r.file_name, 0, r.start, r["end"] + tail, s.skip_postprocessing)
+            if #r.targets ~= 1 then
+                problem = "REAPER planned " .. #r.targets .. " files for region " .. r.index
+                break
+            end
+            targets[#targets + 1] = r.targets[1]
+        end
+        local named = {}
+        for _, t in ipairs(targets) do
+            if named[t:lower()] then problem = problem or ("Two regions would write the same file: " .. t) end
+            named[t:lower()] = true
+        end
+        problem = problem or clear_targets(targets, s.overwrite)
+        if problem then
+            restore()
+            return fail(problem)
+        end
+        bring_media_online()
+        local missing_files = missing_media()
+        for _, r in ipairs(chosen) do
+            prepare_render(saved, folder, r.file_name, 0, r.start, r["end"] + tail, s.skip_postprocessing)
+            problem = run_render()
+            if problem then break end
+        end
+        restore()
+        if problem then return fail(problem) end
+        local files, silent, missing = as_array({}), {}, {}
+        for _, r in ipairs(chosen) do
+            local entry = describe_file(r.targets[1])
+            entry.region_index = r.index
+            entry.name = r.name
+            entry.start = round_to(r.start, 6)
+            entry["end"] = round_to(r["end"], 6)
+            if entry.silent then silent[#silent + 1] = r.name end
+            if entry.missing then missing[#missing + 1] = r.name end
+            files[#files + 1] = entry
+        end
+        local result = {ok = #missing == 0, folder = folder, files = files, missing_files = missing_files,
+                        render_speed = slow_render_speed()}
+        if #missing > 0 then
+            result.error = "No file was written for " .. table.concat(missing, ", ") .. "."
+        elseif #silent > 0 then
+            result.note = "These region files are silent: " .. table.concat(silent, ", ") .. "."
+        end
+        return result
+    end
+
+    local function read_metadata()
+        local fields = {}
+        for _, field in ipairs(METADATA_ORDER) do
+            for _, key in ipairs(METADATA[field]) do
+                local ok, value = reaper.GetSetProjectInfo_String(0, "RENDER_METADATA", key, false)
+                if ok and value and value ~= "" then
+                    fields[field] = value
+                    break
+                end
+            end
+        end
+        local settings = math.floor(reaper.GetSetProjectInfo(0, "RENDER_SETTINGS", 0, false) or 0)
+        return fields, (settings & EMBED_METADATA) ~= 0
+    end
+
+    local function GetRenderMetadata()
+        local fields, embed = read_metadata()
+        return {ok = true, metadata = fields, embed_metadata = embed}
+    end
+
+    local function SetRenderMetadata(s)
+        s = settings_of(s)
+        for key in pairs(s) do
+            if not METADATA[key] then return fail("Unknown metadata field: " .. tostring(key)) end
+        end
+        local given, any_value = 0, false
+        local refused = as_array({})
+        for _, field in ipairs(METADATA_ORDER) do
+            local value = s[field]
+            if value ~= nil then
+                if type(value) ~= "string" then value = tostring(value) end
+                given = given + 1
+                if value ~= "" then any_value = true end
+                for _, key in ipairs(METADATA[field]) do
+                    if not reaper.GetSetProjectInfo_String(0, "RENDER_METADATA", key .. "|" .. value, true) then
+                        refused[#refused + 1] = key
+                    end
+                end
+            end
+        end
+        if given == 0 then
+            return fail("Nothing to change: give title, artist, album, year, genre, track_number, isrc or comment")
+        end
+        local turned_on = false
+        local settings = math.floor(reaper.GetSetProjectInfo(0, "RENDER_SETTINGS", 0, false) or 0)
+        if any_value and (settings & EMBED_METADATA) == 0 then
+            reaper.GetSetProjectInfo(0, "RENDER_SETTINGS", settings | EMBED_METADATA, true)
+            turned_on = true
+        end
+        local fields, embed = read_metadata()
+        local result = {ok = true, metadata = fields, embed_metadata = embed, embed_turned_on = turned_on}
+        if #refused > 0 then result.not_written = refused end
+        return result
+    end
+
+    local function check_name(name, ext, allow_folders)
+        if type(name) ~= "string" then return nil, "name must be text" end
+        local n = name:gsub("^%s+", ""):gsub("%s+$", ""):gsub("\\", "/")
+        if n:lower():sub(-#ext) == ext:lower() then n = n:sub(1, -#ext - 1) end
+        if n == "" then return nil, "name must not be empty" end
+        if n:find("..", 1, true) or n:find(":", 1, true) or n:sub(1, 1) == "/" then
+            return nil, "name must be a plain name in REAPER's own folder, not a path (got " .. name .. ")"
+        end
+        if n:find('[<>"|%?%*]') then return nil, 'name must not contain < > " | ? or *' end
+        if not allow_folders and n:find("/", 1, true) then
+            return nil, "name must not include a folder (got " .. name .. ")"
+        end
+        return n
+    end
+
+    local function resource_folder(kind)
+        return reaper.GetResourcePath() .. "/" .. kind
+    end
+
+    local function list_named(folder, ext, prefix, out)
+        pcall(reaper.EnumerateFiles, folder, -1)
+        local i = 0
+        while true do
+            local f = reaper.EnumerateFiles(folder, i)
+            if not f then break end
+            if f:lower():sub(-#ext) == ext:lower() then out[#out + 1] = prefix .. f:sub(1, -#ext - 1) end
+            i = i + 1
+        end
+        pcall(reaper.EnumerateSubdirectories, folder, -1)
+        i = 0
+        while true do
+            local d = reaper.EnumerateSubdirectories(folder, i)
+            if not d then break end
+            list_named(folder .. "/" .. d, ext, prefix .. d .. "/", out)
+            i = i + 1
+        end
+        return out
+    end
+
+    local function trimmed_lines(chunk)
+        local lines = {}
+        for line in (chunk .. "\n"):gmatch("([^\n]*)\n") do
+            lines[#lines + 1] = line:gsub("\r$", ""):match("^%s*(.-)%s*$")
+        end
+        return lines
+    end
+
+    local function fx_blocks(chunk, tag, take_number)
+        local blocks, current = {}, nil
+        local depth, inside, chain_depth, take = 0, false, 0, 0
+        for _, l in ipairs(trimmed_lines(chunk)) do
+            local opens, closes = l:sub(1, 1) == "<", l == ">"
+            if not inside then
+                if depth == 1 and (l == "TAKE" or l:match("^TAKE%s")) then take = take + 1 end
+                if opens then
+                    depth = depth + 1
+                    if depth == 2 and (l == tag or l:sub(1, #tag + 1) == tag .. " ")
+                        and (take_number == nil or take == take_number) then
+                        inside, chain_depth = true, depth
+                    end
+                elseif closes then
+                    depth = depth - 1
+                end
+            else
+                if closes and depth == chain_depth then
+                    if current then blocks[#blocks + 1] = current end
+                    current, inside = nil, false
+                    depth = depth - 1
+                elseif depth == chain_depth and l:match("^BYPASS") then
+                    if current then blocks[#blocks + 1] = current end
+                    current = {l}
+                else
+                    if opens then depth = depth + 1 elseif closes then depth = depth - 1 end
+                    if current and not l:match("^FXID") then current[#current + 1] = l end
+                end
+            end
+        end
+        return blocks
+    end
+
+    local function fx_owner(track_index, item_index, take_index)
+        local track = whole(track_index) and track_index >= -1 and
+            (track_index == -1 and reaper.GetMasterTrack(0) or reaper.GetTrack(0, track_index)) or nil
+        if not track then return nil, "Track not found at index " .. tostring(track_index) end
+        if item_index == nil or item_index == -1 then return {track = track} end
+        local item = whole(item_index) and item_index >= 0 and reaper.GetTrackMediaItem(track, item_index) or nil
+        if not item then return nil, "Media item not found at index " .. tostring(item_index) end
+        local take
+        if take_index == nil or take_index == -1 then take = reaper.GetActiveTake(item)
+        else take = whole(take_index) and take_index >= 0 and reaper.GetTake(item, take_index) or nil end
+        if not take then return nil, "Take not found at index " .. tostring(take_index) end
+        return {track = track, item = item, take = take,
+                number = math.floor(reaper.GetMediaItemTakeInfo_Value(take, "IP_TAKENUMBER"))}
+    end
+
+    local function fx_count(o)
+        if o.take then return reaper.TakeFX_GetCount(o.take) end
+        return reaper.TrackFX_GetCount(o.track)
+    end
+
+    local function fx_name(o, i)
+        local _, name
+        if o.take then _, name = reaper.TakeFX_GetFXName(o.take, i, "") else _, name = reaper.TrackFX_GetFXName(o.track, i, "") end
+        return name or ""
+    end
+
+    local function SaveFXChain(track_index, name, fx_indices, item_index, take_index, overwrite)
+        local o, err = fx_owner(track_index, item_index, take_index)
+        if not o then return fail(err) end
+        local n, nerr = check_name(name, ".RfxChain", false)
+        if not n then return fail(nerr) end
+        local count = fx_count(o)
+        if count == 0 then return fail("There are no FX to save") end
+        local chunk, blocks
+        if o.take then
+            local _, c = reaper.GetItemStateChunk(o.item, "", false)
+            chunk = c
+            blocks = fx_blocks(chunk or "", "<TAKEFX", o.number)
+        else
+            local _, c = reaper.GetTrackStateChunk(o.track, "", false)
+            chunk = c
+            blocks = fx_blocks(chunk or "", "<FXCHAIN", nil)
+        end
+        if #blocks ~= count then
+            return fail("Could not read the FX chain (found " .. #blocks .. " of " .. count .. " FX)")
+        end
+        local chosen = {}
+        if type(fx_indices) == "table" and #fx_indices > 0 then
+            for _, i in ipairs(fx_indices) do
+                if not whole(i) or i < 0 or i >= count then return fail("No FX at index " .. tostring(i)) end
+                chosen[#chosen + 1] = i
+            end
+        else
+            for i = 0, count - 1 do chosen[#chosen + 1] = i end
+        end
+        local folder = resource_folder("FXChains")
+        reaper.RecursiveCreateDirectory(folder, 0)
+        local path = folder .. "/" .. n .. ".RfxChain"
+        if file_size(path) and not overwrite then
+            return fail("An FX chain named " .. n .. " already exists. Pass overwrite=true to replace it.")
+        end
+        local parts, names = {}, as_array({})
+        for _, i in ipairs(chosen) do
+            parts[#parts + 1] = table.concat(blocks[i + 1], "\n")
+            names[#names + 1] = fx_name(o, i)
+        end
+        local f = io.open(path, "w")
+        if not f then return fail("Could not write " .. path) end
+        f:write(table.concat(parts, "\n"), "\n")
+        f:close()
+        return {ok = true, name = n, fx = names}
+    end
+
+    local function LoadFXChain(track_index, name, position, item_index, take_index)
+        local o, err = fx_owner(track_index, item_index, take_index)
+        if not o then return fail(err) end
+        local n, nerr = check_name(name, ".RfxChain", true)
+        if not n then return fail(nerr) end
+        if n:find("/", 1, true) then
+            return fail("REAPER loads FX chains only from the top of its FX chains folder, and " .. n
+                .. " is in a subfolder. Move it to the top of that folder to load it.")
+        end
+        if not file_size(resource_folder("FXChains") .. "/" .. n .. ".RfxChain") then
+            return fail("No FX chain named " .. n .. ". list_fx_chains lists the saved chains.")
+        end
+        local before = fx_count(o)
+        if position == -1 then position = nil end
+        if position ~= nil and (not whole(position) or position < 0 or position > before) then
+            return fail("position must be from 0 to " .. before .. " (got " .. tostring(position) .. ")")
+        end
+        if o.take then reaper.TakeFX_AddByName(o.take, n .. ".RfxChain", -1)
+        else reaper.TrackFX_AddByName(o.track, n .. ".RfxChain", false, -1) end
+        local added = fx_count(o) - before
+        if added <= 0 then return fail("REAPER did not load the FX chain " .. n) end
+        local first = before
+        if position ~= nil and position < before then
+            for k = 0, added - 1 do
+                if o.take then reaper.TakeFX_CopyToTake(o.take, before + k, o.take, position + k, true)
+                else reaper.TrackFX_CopyToTrack(o.track, before + k, o.track, position + k, true) end
+            end
+            first = position
+        end
+        local fx = as_array({})
+        for k = 0, added - 1 do fx[#fx + 1] = {fx_index = first + k, name = fx_name(o, first + k)} end
+        return {ok = true, name = n, fx = fx}
+    end
+
+    local function ListFXChains(name_contains)
+        local names = list_named(resource_folder("FXChains"), ".RfxChain", "", {})
+        table.sort(names, function(a, b) return a:lower() < b:lower() end)
+        local out = as_array({})
+        local needle = type(name_contains) == "string" and name_contains:lower() or ""
+        for _, n in ipairs(names) do
+            if needle == "" or n:lower():find(needle, 1, true) then
+                out[#out + 1] = {name = n, loadable = not n:find("/", 1, true)}
+            end
+        end
+        return {ok = true, chains = out}
+    end
+
+    local function without_items(chunk)
+        local kept, depth, skip_until = {}, 0, nil
+        for line in (chunk .. "\n"):gmatch("([^\n]*)\n") do
+            local l = line:gsub("\r$", ""):match("^%s*(.-)%s*$")
+            local opens, closes = l:sub(1, 1) == "<", l == ">"
+            if skip_until then
+                if opens then depth = depth + 1 elseif closes then depth = depth - 1 end
+                if depth < skip_until then skip_until = nil end
+            else
+                if opens then
+                    depth = depth + 1
+                    if depth == 2 and (l == "<ITEM" or l:sub(1, 6) == "<ITEM ") then skip_until = 2 end
+                elseif closes then
+                    depth = depth - 1
+                end
+                if not skip_until then kept[#kept + 1] = line:gsub("\r$", "") end
+            end
+        end
+        return table.concat(kept, "\n")
+    end
+
+    local function with_folder_depth(chunk, delta)
+        local value = delta == 1 and "ISBUS 1 1" or (delta < 0 and ("ISBUS 2 " .. delta) or "ISBUS 0 0")
+        local replaced, count = chunk:gsub("\nISBUS [^\r\n]*", "\n" .. value, 1)
+        if count == 0 then replaced = chunk:gsub("\n", "\n" .. value .. "\n", 1) end
+        return replaced
+    end
+
+    local function SaveTrackTemplate(indices, name, include_items, overwrite)
+        local listed, err = listed_tracks(indices, false)
+        if not listed then return fail(err) end
+        local n, nerr = check_name(name, ".RTrackTemplate", true)
+        if not n then return fail(nerr) end
+        local include, order = {}, {}
+        local total = reaper.CountTracks(0)
+        for _, entry in ipairs(listed) do
+            include[entry.index] = true
+            if reaper.GetMediaTrackInfo_Value(entry.track, "I_FOLDERDEPTH") == 1 then
+                local level = 1
+                local i = entry.index + 1
+                while level > 0 and i < total do
+                    include[i] = true
+                    level = level + reaper.GetMediaTrackInfo_Value(reaper.GetTrack(0, i), "I_FOLDERDEPTH")
+                    i = i + 1
+                end
+            end
+        end
+        for i = 0, total - 1 do if include[i] then order[#order + 1] = i end end
+        local chunks, running = {}, 0
+        for k, i in ipairs(order) do
+            local tr = reaper.GetTrack(0, i)
+            local _, chunk = reaper.GetTrackStateChunk(tr, "", false)
+            if not include_items then chunk = without_items(chunk) end
+            local delta = math.floor(reaper.GetMediaTrackInfo_Value(tr, "I_FOLDERDEPTH"))
+            if k == #order then delta = -running
+            elseif running + delta < 0 then delta = -running end
+            if delta > 1 then delta = 1 end
+            running = running + delta
+            chunks[#chunks + 1] = with_folder_depth(chunk, delta)
+        end
+        local folder = resource_folder("TrackTemplates")
+        local path = folder .. "/" .. n .. ".RTrackTemplate"
+        reaper.RecursiveCreateDirectory(path:match("^(.*)/[^/]*$"), 0)
+        if file_size(path) and not overwrite then
+            return fail("A track template named " .. n .. " already exists. Pass overwrite=true to replace it.")
+        end
+        local f = io.open(path, "w")
+        if not f then return fail("Could not write " .. path) end
+        f:write(table.concat(chunks, "\n"), "\n")
+        f:close()
+        local names = as_array({})
+        for _, i in ipairs(order) do names[#names + 1] = track_display_name(reaper.GetTrack(0, i)) end
+        return {ok = true, name = n, tracks = names}
+    end
+
+    local function ApplyTrackTemplate(name, after_index)
+        local n, nerr = check_name(name, ".RTrackTemplate", true)
+        if not n then return fail(nerr) end
+        local path = resource_folder("TrackTemplates") .. "/" .. n .. ".RTrackTemplate"
+        if not file_size(path) then
+            return fail("No track template named " .. n .. ". list_track_templates lists the saved templates.")
+        end
+        local total = reaper.CountTracks(0)
+        if after_index == -2 then after_index = nil end
+        if after_index ~= nil and (not whole(after_index) or after_index < -1 or after_index >= total) then
+            return fail("after_track_index must be from -1 to " .. (total - 1) .. " (got " .. tostring(after_index) .. ")")
+        end
+        if after_index == nil then after_index = total - 1 end
+        local before, selection = {}, {}
+        for i = 0, total - 1 do
+            local t = reaper.GetTrack(0, i)
+            before[reaper.GetTrackGUID(t)] = true
+            selection[#selection + 1] = {t, reaper.IsTrackSelected(t)}
+            reaper.SetTrackSelected(t, false)
+        end
+        local following = after_index + 1 < total and reaper.GetTrack(0, after_index + 1) or nil
+        if after_index >= 0 then
+            reaper.SetTrackSelected(reaper.GetTrack(0, after_index), true)
+            reaper.Main_OnCommand(40914, 0)
+        end
+        reaper.Main_openProject(path)
+        local added = {}
+        for i = 0, reaper.CountTracks(0) - 1 do
+            local t = reaper.GetTrack(0, i)
+            if not before[reaper.GetTrackGUID(t)] then added[#added + 1] = t end
+        end
+        if #added > 0 then
+            local first = math.floor(reaper.GetMediaTrackInfo_Value(added[1], "IP_TRACKNUMBER")) - 1
+            local want
+            if after_index == -1 then want = 0
+            elseif following then want = math.floor(reaper.GetMediaTrackInfo_Value(following, "IP_TRACKNUMBER")) - 1
+            else want = reaper.CountTracks(0) end
+            local expected = want
+            if following and after_index >= 0 then expected = want - #added end
+            if after_index >= 0 and not following then expected = reaper.CountTracks(0) - #added end
+            if first ~= expected then
+                for i = 0, reaper.CountTracks(0) - 1 do reaper.SetTrackSelected(reaper.GetTrack(0, i), false) end
+                for _, t in ipairs(added) do reaper.SetTrackSelected(t, true) end
+                reaper.ReorderSelectedTracks(want, 0)
+            end
+        end
+        for i = 0, reaper.CountTracks(0) - 1 do reaper.SetTrackSelected(reaper.GetTrack(0, i), false) end
+        for _, e in ipairs(selection) do
+            if reaper.ValidatePtr2(0, e[1], "MediaTrack*") then reaper.SetTrackSelected(e[1], e[2]) end
+        end
+        if #added == 0 then return fail("REAPER did not add any track from " .. n) end
+        local tracks = as_array({})
+        for _, t in ipairs(added) do
+            tracks[#tracks + 1] = {track_index = math.floor(reaper.GetMediaTrackInfo_Value(t, "IP_TRACKNUMBER")) - 1,
+                                   name = track_display_name(t)}
+        end
+        table.sort(tracks, function(a, b) return a.track_index < b.track_index end)
+        return {ok = true, name = n, tracks = tracks}
+    end
+
+    local function ListTrackTemplates(name_contains)
+        local names = list_named(resource_folder("TrackTemplates"), ".RTrackTemplate", "", {})
+        table.sort(names, function(a, b) return a:lower() < b:lower() end)
+        local out = as_array({})
+        local needle = type(name_contains) == "string" and name_contains:lower() or ""
+        for _, n in ipairs(names) do
+            if needle == "" or n:lower():find(needle, 1, true) then out[#out + 1] = n end
+        end
+        return {ok = true, templates = out}
+    end
+
+    local function MeasureTracks(s)
+        s = settings_of(s)
+        local err = check_range(s)
+        if err then return fail(err) end
+        local chosen
+        if s.tracks then
+            local listed, lerr = listed_tracks(s.tracks, false)
+            if not listed then return fail(lerr) end
+            chosen = listed
+        else
+            chosen = {}
+            for i = 0, reaper.CountTracks(0) - 1 do
+                local t = reaper.GetTrack(0, i)
+                if track_display_name(t) ~= MEASURE_HELPER_NAME then chosen[#chosen + 1] = {index = i, track = t} end
+            end
+            if #chosen == 0 then return fail("The project has no tracks") end
+        end
+        table.sort(chosen, function(a, b) return a.index < b.index end)
+        local ranged = s.start_time ~= nil
+        if not ranged and reaper.GetProjectLength(0) <= 0 then return fail("Nothing to measure: the project is empty") end
+        local play = reaper.GetPlayState()
+        if play & 1 == 1 or play & 4 == 4 then
+            return fail("Stop playback first: measuring runs a render dry run of the project")
+        end
+        bring_media_online()
+        local missing_files = missing_media()
+        local master = reaper.GetMasterTrack(0)
+        local saved = {tracks = {}}
+        for i = 0, reaper.CountTracks(0) - 1 do
+            local t = reaper.GetTrack(0, i)
+            saved.tracks[#saved.tracks + 1] = {t, reaper.IsTrackSelected(t)}
+        end
+        saved.master_selected = reaper.IsTrackSelected(master)
+        saved.ts_start, saved.ts_end = reaper.GetSet_LoopTimeRange2(0, false, false, 0, 0, false)
+        saved.loop_start, saved.loop_end = reaper.GetSet_LoopTimeRange2(0, false, true, 0, 0, false)
+        saved.cursor = reaper.GetCursorPosition()
+        local helpers = {}
+
+        local function run()
+            for _, e in ipairs(saved.tracks) do reaper.SetTrackSelected(e[1], false) end
+            reaper.SetTrackSelected(master, false)
+            if ranged then reaper.GetSet_LoopTimeRange2(0, true, false, s.start_time, s.end_time, false) end
+            local rel = analyzer_path()
+            local note
+            if not rel then
+                note = "The TwelveTake MCP Analyzer is not installed, so true peak, playing time and the spectrum are unavailable. " .. ANALYZER_HINT
+            end
+            if rel then
+                reaper.gmem_attach(ANALYZER_GMEM)
+                for k, c in ipairs(chosen) do
+                    reaper.InsertTrackAtIndex(k - 1, false)
+                    local helper = reaper.GetTrack(0, k - 1)
+                    helpers[k] = helper
+                    reaper.GetSetMediaTrackInfo_String(helper, "P_NAME", MEASURE_HELPER_NAME, true)
+                    reaper.SetMediaTrackInfo_Value(helper, "B_MAINSEND", 0)
+                    reaper.SetMediaTrackInfo_Value(helper, "D_VOL", 1)
+                    reaper.SetMediaTrackInfo_Value(helper, "D_PAN", 0)
+                    reaper.SetMediaTrackInfo_Value(helper, "B_SOLO_DEFEAT", 1)
+                    local send = reaper.CreateTrackSend(c.track, helper)
+                    for key, value in pairs({I_SENDMODE = 0, D_VOL = 1, D_PAN = 0, B_MUTE = 0, B_PHASE = 0,
+                                             B_MONO = 0, I_SRCCHAN = 0, I_DSTCHAN = 0}) do
+                        reaper.SetTrackSendInfo_Value(c.track, 0, send, key, value)
+                    end
+                    if add_analyzer_quietly(helper, rel, k - 1) < 0 then
+                        note = "The TwelveTake MCP Analyzer could not be loaded. " .. ANALYZER_HINT
+                        break
+                    end
+                    if reaper.TrackFX_GetParam(helper, 0, 0) ~= ANALYZER_PROTOCOL then
+                        note = "The installed TwelveTake MCP Analyzer does not match this bridge. " .. ANALYZER_HINT
+                        break
+                    end
+                    local base = (k - 1) * audible.block
+                    for i = 0, ANALYZER_BIN_BASE + 3 * ANALYZER_BINS do reaper.gmem_write(base + i, 0) end
+                    reaper.gmem_write(base + 20, 10 ^ ((finite(s.audible_db) and s.audible_db or audible.default_db) / 10))
+                    reaper.gmem_write(base + 21, audible.window_s)
+                    reaper.gmem_write(base + 17, reaper.time_precise() + k)
+                    reaper.gmem_write(base, 1)
+                    reaper.SetTrackSelected(helper, true)
+                end
+            end
+            for _, c in ipairs(chosen) do reaper.SetTrackSelected(c.track, true) end
+            local action = ranged and "42439" or "42438"
+            local _, text = reaper.GetSetProjectInfo_String(0, "RENDER_STATS", action, false)
+            for k = 1, #helpers do reaper.gmem_write((k - 1) * audible.block, 0) end
+            local entries = parse_render_stats(text)
+            local offset = 0
+            for _, h in ipairs(helpers) do
+                if reaper.IsTrackSelected(h) then offset = offset + 1 end
+            end
+            if #entries ~= offset + #chosen then
+                return nil, fail("REAPER returned " .. #entries .. " measurements for " .. #chosen .. " tracks")
+            end
+            local list = as_array({})
+            local use_analyzer = offset == #chosen and not note
+            for k, c in ipairs(chosen) do
+                local stats = entries[offset + k]
+                local raw
+                local track_note = nil
+                if use_analyzer then
+                    raw = read_analyzer((k - 1) * audible.block)
+                    if not raw.ran then
+                        track_note = "The analyzer did not run for this track."
+                        raw = nil
+                    elseif finite(stats.PEAK) then
+                        local seen = db_amp(raw.peak)
+                        if not seen or math.abs(seen - stats.PEAK) > 0.05 then
+                            track_note = "The analyzer's view differs from REAPER's by " .. tostring(round_to((seen or -999) - stats.PEAK, 2)) .. " dB, so true peak and the spectrum are approximate."
+                        end
+                    end
+                end
+                local m = {target = "track", stats = stats, analyzer = raw, gain = 1, note = track_note}
+                local out = audible.loudness_out(m)
+                if s.spectrum and raw and not out.silent then
+                    local sp = audible.spectrum_out(m)
+                    for _, key in ipairs({"rms_dbfs", "bands", "centroid_hz", "tilt_db_per_octave", "low_correlation",
+                                          "correlation", "side_to_mid_db", "balance_db", "note"}) do
+                        out[key] = sp[key]
+                    end
+                end
+                out.ok, out.target, out.missing_files = nil, nil, nil
+                out.track_index = c.index
+                out.name = track_display_name(c.track)
+                list[#list + 1] = out
+            end
+            return {ok = true, tracks = list, note = note, missing_files = missing_files}
+        end
+
+        local function restore()
+            for _, h in ipairs(helpers) do
+                if reaper.ValidatePtr2(0, h, "MediaTrack*") then reaper.DeleteTrack(h) end
+            end
+            for _, e in ipairs(saved.tracks) do reaper.SetTrackSelected(e[1], e[2]) end
+            reaper.SetTrackSelected(master, saved.master_selected)
+            reaper.GetSet_LoopTimeRange2(0, true, false, saved.ts_start, saved.ts_end, false)
+            reaper.GetSet_LoopTimeRange2(0, true, true, saved.loop_start, saved.loop_end, false)
+            reaper.SetEditCurPos(saved.cursor, false, false)
+        end
+
+        reaper.PreventUIRefresh(1)
+        local ok, result, rerr = pcall(run)
+        restore()
+        reaper.PreventUIRefresh(-1)
+        reaper.UpdateArrange()
+        if not ok then return fail("Measurement failed: " .. tostring(result)) end
+        return result or rerr
+    end
+
+    local function AddRegions(list)
+        if type(list) ~= "table" or #list == 0 then return fail("regions must list at least one region") end
+        local planned = {}
+        for k, r in ipairs(list) do
+            if type(r) ~= "table" then return fail("Region " .. k .. " must be an object") end
+            local start_t, end_t
+            if r.start_bar ~= nil or r.end_bar ~= nil then
+                if r.start ~= nil or r["end"] ~= nil then return fail("Region " .. k .. ": give bars or seconds, not both") end
+                local err = check_bar(r.start_bar, "start_bar") or check_bar(r.end_bar, "end_bar")
+                if err then return fail("Region " .. k .. ": " .. err) end
+                if r.end_bar < r.start_bar then return fail("Region " .. k .. ": end_bar is before start_bar") end
+                start_t = time_of_bar(r.start_bar)
+                end_t = time_of_bar(r.end_bar + 1)
+            else
+                start_t, end_t = r.start, r["end"]
+                if not finite(start_t) or not finite(end_t) or start_t < 0 or end_t <= start_t then
+                    return fail("Region " .. k .. ": end must be later than start, and both 0 or more seconds")
+                end
+            end
+            planned[k] = {name = r.name and tostring(r.name) or "", start = start_t, ["end"] = end_t,
+                          color = whole(r.color) and r.color or 0, start_bar = r.start_bar, end_bar = r.end_bar}
+        end
+        local out = as_array({})
+        for _, p in ipairs(planned) do
+            local number = reaper.AddProjectMarker2(0, true, p.start, p["end"], p.name, -1, p.color)
+            out[#out + 1] = {index = number, name = p.name, start = round_to(p.start, 6), ["end"] = round_to(p["end"], 6),
+                             start_bar = p.start_bar, end_bar = p.end_bar}
+        end
+        reaper.UpdateTimeline()
+        return {ok = true, regions = out}
+    end
+
+    local function pitch_name(p)
+        return NOTE_NAMES[p % 12 + 1] .. tostring(math.floor(p / 12) - 1)
+    end
+
+    local function MidiByBar(track_index, s)
+        s = settings_of(s)
+        local item_index, start_bar, end_bar, drum_names = s.item_index, s.start_bar, s.end_bar, s.drum_names or "auto"
+        local track = whole(track_index) and track_index >= 0 and reaper.GetTrack(0, track_index) or nil
+        if not track then return fail("Track not found at index " .. tostring(track_index)) end
+        if drum_names ~= "auto" and drum_names ~= "gm" and drum_names ~= "none" then
+            return fail("drum_names must be auto, gm or none (got " .. tostring(drum_names) .. ")")
+        end
+        if start_bar ~= nil then local e = check_bar(start_bar, "start_bar") if e then return fail(e) end end
+        if end_bar ~= nil then local e = check_bar(end_bar, "end_bar") if e then return fail(e) end end
+        local items = {}
+        if item_index ~= nil and item_index ~= -1 then
+            local item = whole(item_index) and item_index >= 0 and reaper.GetTrackMediaItem(track, item_index) or nil
+            if not item then return fail("Media item not found at index " .. tostring(item_index)) end
+            local take = reaper.GetActiveTake(item)
+            if not take or not reaper.TakeIsMIDI(take) then return fail("Item " .. item_index .. " is not a MIDI item") end
+            items[1] = {item = item, take = take}
+        else
+            for i = 0, reaper.CountTrackMediaItems(track) - 1 do
+                local item = reaper.GetTrackMediaItem(track, i)
+                local take = reaper.GetActiveTake(item)
+                if take and reaper.TakeIsMIDI(take) then items[#items + 1] = {item = item, take = take} end
+            end
+            if #items == 0 then return fail("Track " .. track_index .. " has no MIDI items") end
+        end
+        local offset = bar_offset()
+        local bars, first, last, total = {}, nil, nil, 0
+        local names = {}
+        local function label(pitch, chan)
+            if names[pitch] ~= nil then return names[pitch] or nil end
+            local name
+            if drum_names ~= "none" then
+                local own = reaper.GetTrackMIDINoteNameEx(0, track, pitch, chan)
+                if own and own ~= "" then name = own
+                elseif drum_names == "gm" or chan == 9 then name = GM_DRUMS[pitch] end
+            end
+            names[pitch] = name or false
+            return name
+        end
+        for _, e in ipairs(items) do
+            local pos = reaper.GetMediaItemInfo_Value(e.item, "D_POSITION")
+            local stop = pos + reaper.GetMediaItemInfo_Value(e.item, "D_LENGTH")
+            local _, count = reaper.MIDI_CountEvts(e.take)
+            for i = 0, count - 1 do
+                local ok, _, muted, sppq, _, chan, pitch, vel = reaper.MIDI_GetNote(e.take, i)
+                if ok and not muted then
+                    local t = reaper.MIDI_GetProjTimeFromPPQPos(e.take, sppq)
+                    if t >= pos - 1e-9 and t < stop - 1e-9 then
+                        local _, measures = reaper.TimeMap2_timeToBeats(0, t)
+                        local bar = math.floor(measures) + 1 + offset
+                        if (start_bar == nil or bar >= start_bar) and (end_bar == nil or bar <= end_bar) then
+                            local b = bars[bar]
+                            if not b then
+                                b = {notes = 0, vel = 0, pitches = {}}
+                                bars[bar] = b
+                            end
+                            b.notes = b.notes + 1
+                            b.vel = b.vel + vel
+                            local p = b.pitches[pitch]
+                            if not p then
+                                p = {count = 0, name = label(pitch, chan)}
+                                b.pitches[pitch] = p
+                            end
+                            p.count = p.count + 1
+                            total = total + 1
+                            if not first or bar < first then first = bar end
+                            if not last or bar > last then last = bar end
+                        end
+                    end
+                end
+            end
+        end
+        local out, changes = as_array({}), as_array({})
+        if not first then
+            return {ok = true, track_index = track_index, notes = 0, bars = out, changes = changes}
+        end
+        local previous = nil
+        for bar = first, last do
+            local b = bars[bar]
+            local entry = {bar = bar, notes = b and b.notes or 0}
+            local set = {}
+            if b then
+                local list = as_array({})
+                local lo, hi
+                for pitch, p in pairs(b.pitches) do
+                    list[#list + 1] = {pitch = pitch, name = p.name, count = p.count}
+                    set[pitch] = p.name or pitch_name(pitch)
+                    if not lo or pitch < lo then lo = pitch end
+                    if not hi or pitch > hi then hi = pitch end
+                end
+                table.sort(list, function(x, y) return x.pitch < y.pitch end)
+                entry.pitches = list
+                entry.low, entry.high = lo, hi
+                entry.low_name, entry.high_name = pitch_name(lo), pitch_name(hi)
+                entry.velocity = math.floor(b.vel / b.notes + 0.5)
+            end
+            if previous then
+                local added, removed = as_array({}), as_array({})
+                for pitch, name in pairs(set) do if not previous[pitch] then added[#added + 1] = {pitch, name} end end
+                for pitch, name in pairs(previous) do if not set[pitch] then removed[#removed + 1] = {pitch, name} end end
+                if #added > 0 or #removed > 0 then
+                    local function names_of(l)
+                        table.sort(l, function(x, y) return x[1] < y[1] end)
+                        local r = as_array({})
+                        for _, v in ipairs(l) do r[#r + 1] = v[2] end
+                        return r
+                    end
+                    changes[#changes + 1] = {bar = bar, added = names_of(added), removed = names_of(removed)}
+                end
+            end
+            previous = set
+            out[#out + 1] = entry
+        end
+        return {ok = true, track_index = track_index, notes = total, bars = out, changes = changes}
+    end
+
+    DSL_FUNCTIONS.AddTempoMarker = AddTempoMarker
+    DSL_FUNCTIONS.SetTempoMarker = SetTempoMarker
+    DSL_FUNCTIONS.DeleteTempoMarker = DeleteTempoMarker
+    DSL_FUNCTIONS.ConvertPosition = ConvertPosition
+    DSL_FUNCTIONS.SetMetronome = SetMetronome
+    DSL_FUNCTIONS.SetRippleEditing = SetRippleEditing
+    DSL_FUNCTIONS.RenderStems = RenderStems
+    DSL_FUNCTIONS.RenderRegions = RenderRegions
+    DSL_FUNCTIONS.GetRenderMetadata = GetRenderMetadata
+    DSL_FUNCTIONS.SetRenderMetadata = SetRenderMetadata
+    DSL_FUNCTIONS.SaveFXChain = SaveFXChain
+    DSL_FUNCTIONS.LoadFXChain = LoadFXChain
+    DSL_FUNCTIONS.ListFXChains = ListFXChains
+    DSL_FUNCTIONS.SaveTrackTemplate = SaveTrackTemplate
+    DSL_FUNCTIONS.ApplyTrackTemplate = ApplyTrackTemplate
+    DSL_FUNCTIONS.ListTrackTemplates = ListTrackTemplates
+    DSL_FUNCTIONS.MeasureTracks = MeasureTracks
+    DSL_FUNCTIONS.AddRegions = AddRegions
+    DSL_FUNCTIONS.MidiByBar = MidiByBar
+    DSL_FUNCTIONS.TempoMap = function() return {ok = true, tempo_markers = tempo_list()} end
+    end
+    install()
+end
 
 -- MIDI controller events (1.14.0)
 
@@ -7855,10 +9275,23 @@ local function dispatch_call(fname, args)
                     elseif fname == "GetTempoMap" then
                         local _, _, start_bpm = reaper.TimeMap_GetTimeSigAtTime(0, 0)
                         local markers = as_array({})
+                        local measure_offset = 0
+                        if reaper.get_config_var_string then
+                            local known, value = reaper.get_config_var_string("projmeasoffs")
+                            if known then measure_offset = math.floor(tonumber(value) or 0) end
+                        end
                         for i = 0, reaper.CountTempoTimeSigMarkers(0) - 1 do
-                            local ok, timepos, _, _, bpm, _, _, linear = reaper.GetTempoTimeSigMarker(0, i)
+                            local ok, timepos, measure, beat, bpm, num, den, linear = reaper.GetTempoTimeSigMarker(0, i)
                             if ok then
-                                markers[#markers + 1] = {time = timepos, bpm = bpm, linear = linear}
+                                local entry = {index = i, time = timepos, position = timepos, bpm = bpm, linear = linear,
+                                               ramp = linear and true or false,
+                                               bar = math.floor(measure) + 1 + measure_offset,
+                                               beat = math.floor((beat + 1) * 10000 + 0.5) / 10000}
+                                if num and num > 0 then
+                                    entry.numerator = num
+                                    entry.denominator = den
+                                end
+                                markers[#markers + 1] = entry
                             end
                         end
                         response.ret = start_bpm

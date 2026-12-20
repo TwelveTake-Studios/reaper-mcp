@@ -17,7 +17,7 @@ Free and open source. Windows, macOS and Linux. Works with Claude Desktop, Claud
 desktop app, Codex, Gemini CLI, GitHub Copilot, Cursor and other AI apps that support MCP servers.
 [twelvetake.com/tools/reaper-mcp](https://twelvetake.com/tools/reaper-mcp/)
 
-**Version:** 1.15.0
+**Version:** 1.16.0
 
 ## What It Does
 
@@ -117,7 +117,7 @@ add the markers for you.
 
 ## Testing
 
-Every release is tested inside REAPER before it ships. Version 1.15.0 passed 460 checks in
+Every release is tested inside REAPER before it ships. Version 1.16.0 passed 476 checks in
 REAPER 7.86. Its loudness readings are checked against the reference recordings broadcasters use to
 test loudness meters, and they match within the published limits.
 
@@ -261,7 +261,8 @@ With it set:
 - Every tool is refused unless the project open in REAPER is saved inside one of the folders.
   `open_project` still works, so your assistant can open an approved project.
 - The file paths given to `open_project`, `insert_audio_file`, `render_project`, `render_region`,
-  `get_project_file_fx` and `import_fx_from_project` must be full paths inside one of the folders.
+  `render_stems`, `render_regions`, `get_project_file_fx` and `import_fx_from_project` must be full
+  paths inside one of the folders.
   Symbolic links are followed.
 - `run_action` and `run_action_by_name` are refused, because a REAPER action can open, save or
   render any file. Set `REAPER_MCP_ALLOW_ACTIONS=1` to allow them.
@@ -270,6 +271,12 @@ With it set:
 
 To take tools away from your assistant, set `REAPER_MCP_DISABLED_TOOLS` to their names, separated
 by commas. It works with or without folder limits.
+
+Some AI apps accept only a limited number of tools. To offer fewer, set `REAPER_MCP_TOOL_GROUPS` to
+the groups you use, separated by commas: `tracks`, `mixing` (FX, sends and presets), `midi`,
+`editing` (items, takes and selection), `markers` (markers, regions, tempo and the metronome),
+`automation` and `delivery` (rendering and measuring). The project, transport and undo tools are
+always offered.
 
 When the server starts, it prints the limits in force, and most AI apps keep that in their server
 log. `twelvetake-reaper-mcp --show-access` prints the same lines. A setting the server cannot read, such
@@ -285,13 +292,14 @@ approved folders.
 | Setting | Default | What it does |
 |---------|---------|--------------|
 | `REAPER_FILE_TIMEOUT` | `5.0` | Seconds to wait for REAPER to answer a call, except for rendering and measuring. REAPER answers only after the work finishes, so a slow operation such as freezing a track or opening a project can report a timeout while REAPER completes it normally. A higher value also delays the report when the bridge is not running. |
-| `REAPER_RENDER_TIMEOUT` | `600` | Seconds to wait for `render_project`, `measure_loudness` and `measure_spectrum`, which run at roughly real time. Raise it for renders longer than ten minutes. |
-| `REAPER_FX_LOAD_TIMEOUT` | `60` | Seconds to wait for a plugin to load when one is added or copied, and for each plugin `import_fx_from_project` loads. Raise it for instruments with large sample libraries. |
+| `REAPER_RENDER_TIMEOUT` | `600` | Seconds to wait for a render or a measurement (`render_project`, `render_stems`, `render_regions` and the measuring tools), which run at roughly real time. Stems through the master and region files wait this long for each file. Raise it for renders longer than ten minutes. |
+| `REAPER_FX_LOAD_TIMEOUT` | `60` | Seconds to wait for a plugin to load when one is added or copied, when an FX chain or track template is loaded, and for each plugin `import_fx_from_project` loads. Raise it for instruments with large sample libraries. |
 | `REAPER_MEASURE_AUDIBLE_DB` | `-60` | Level in dBFS above which `measure_loudness` and `measure_spectrum` count a track as playing, for `audible_seconds`. |
 | `REAPER_MCP_ALLOWED_PATHS` | unset (no limit) | Folders your assistant may work in. See [Limiting What Your Assistant Can Reach](#limiting-what-your-assistant-can-reach). |
 | `REAPER_MCP_ALLOW_UNSAVED` | `1` | With folder limits on, `0` refuses work on a project that has never been saved. |
 | `REAPER_MCP_ALLOW_ACTIONS` | `0` | With folder limits on, `1` allows `run_action` and `run_action_by_name`. |
 | `REAPER_MCP_DISABLED_TOOLS` | unset (none) | Comma-separated tool names the server does not offer. |
+| `REAPER_MCP_TOOL_GROUPS` | unset (every group) | Comma-separated groups of tools to offer: `tracks`, `mixing`, `midi`, `editing`, `markers`, `automation`, `delivery`. The project, transport and undo tools are always offered. |
 | `REAPER_BRIDGE_DIR` | REAPER's `Scripts/mcp_bridge_data` | The folder the server and the bridge exchange requests through. Set it for a portable REAPER. |
 | `REAPER_MCP_DEBUG` | unset | Set to `1` before launching REAPER to see the bridge's start message and a console line for every call. |
 
@@ -335,7 +343,7 @@ To report a problem in the code or to contribute, use
 
 Your assistant chooses these tools itself. This list is for AI assistants and developers.
 
-### Track Operations (26 tools)
+### Track Operations (29 tools)
 
 | Tool | Description |
 |------|-------------|
@@ -365,8 +373,11 @@ Your assistant chooses these tools itself. This list is for AI assistants and de
 | `arm_track(index, arm)` | Arm for recording |
 | `set_track_input(index, input)` | Set record input |
 | `set_track_monitor(index, mode)` | Set monitor mode |
+| `save_track_template(track_indices, name, include_items?, overwrite?)` | Save tracks, a folder's children included, as a REAPER track template |
+| `apply_track_template(name, after_track_index?)` | Add a saved track template's tracks where you want them |
+| `list_track_templates(name_contains?)` | List saved track templates |
 
-### FX Operations (23 tools)
+### FX Operations (26 tools)
 
 | Tool | Description |
 |------|-------------|
@@ -393,6 +404,9 @@ Your assistant chooses these tools itself. This list is for AI assistants and de
 | `get_fx_preset(index, fx_index)` | Get current preset |
 | `set_fx_preset(index, fx_index, name)` | Load preset |
 | `save_fx_preset(index, fx_index, name)` | Not supported: always returns an error, because REAPER's API cannot save a named FX preset |
+| `save_fx_chain(track_index, name, fx_indices?, item_index?, take_index?, overwrite?)` | Save a track's or take's FX with their settings as an FX chain |
+| `load_fx_chain(track_index, name, position?, item_index?, take_index?)` | Add a saved FX chain to a track or take, at the end or at a position |
+| `list_fx_chains(name_contains?)` | List saved FX chains |
 
 ### ReaEQ Operations (5 tools)
 
@@ -474,7 +488,7 @@ Multi-take workflows: list/switch/delete takes, explode/crop, REAPER 7 fixed-lan
 | `get_play_rate()` | Get the project playback rate |
 | `set_play_rate(rate)` | Set the project playback rate (0.25 to 4) |
 
-### Project (15 tools)
+### Project (13 tools)
 
 | Tool | Description |
 |------|-------------|
@@ -485,16 +499,35 @@ Multi-take workflows: list/switch/delete takes, explode/crop, REAPER 7 fixed-lan
 | `get_project_path()` | Get project directory |
 | `get_project_name()` | Get project filename |
 | `get_project_length()` | Get project length (seconds) |
-| `get_tempo()` | Tempo at project start (BPM), plus every tempo marker |
+| `get_tempo()` | Tempo at project start (BPM), plus every tempo marker with its bar, and the time signature where it changes |
 | `set_tempo(bpm)` | Set project tempo |
 | `get_time_signature()` | Get time signature |
 | `set_time_signature(num, denom)` | Set time signature |
-| `render_project(path, start, end, tail, skip_postprocessing, delay_seconds, sound_threshold_db)` | Render to audio file; lists the project's normalization, fades and other processing, or skips them; waits for plugins to load first; reports the file's peak level, whether it is silent, and when its sound starts |
-| `render_region(index, path, ...)` | Render the master mix over a region to an audio file, with `render_project`'s other options |
 | `zoom_to_selection()` | Zoom to time selection |
 | `zoom_to_project()` | Zoom to show entire project |
 
-### MIDI Operations (8 tools)
+### Tempo & Timing (5 tools)
+
+| Tool | Description |
+|------|-------------|
+| `add_tempo_marker(bpm?, bar?, position?, numerator?, denominator?, ramp?, keep_audio_in_place?, ramp_to_bpm?, ramp_to_bar?)` | Add a tempo or time signature change at a bar or a time, or a gradual change that reaches a tempo at a later bar; lists every item that moved or changed length or speed |
+| `set_tempo_marker(marker_index, bpm?, bar?, position?, numerator?, denominator?, ramp?, keep_audio_in_place?)` | Change a tempo marker's tempo, time signature, ramp or place |
+| `delete_tempo_marker(marker_index, keep_audio_in_place?)` | Delete a tempo marker |
+| `convert_position(seconds?, bar?, beat?)` | Convert between seconds and bars through every tempo change |
+| `set_metronome(enabled?)` | Turn the metronome on or off, or report whether it is on |
+
+### Delivery (6 tools)
+
+| Tool | Description |
+|------|-------------|
+| `render_project(path, start, end, tail, skip_postprocessing, delay_seconds, sound_threshold_db)` | Render to audio file; lists the project's normalization, fades and other processing, or skips them; waits for plugins to load first; reports the file's peak level, whether it is silent, and when its sound starts |
+| `render_region(index, path, ...)` | Render the master mix over a region to an audio file, with `render_project`'s other options |
+| `render_stems(output_folder, track_indices?, through_master?, start_time?, end_time?, region_index?, name_pattern?, overwrite?, skip_postprocessing?)` | Render one WAV file per track, with or without the master's processing; each file checked for silence |
+| `render_regions(output_folder, region_indices?, name_pattern?, tail_seconds?, overwrite?, skip_postprocessing?)` | Render the master mix of each region to its own WAV file, named after the region; each file checked for silence |
+| `get_render_metadata()` | Show the title, artist and other details set to be written into rendered files |
+| `set_render_metadata(title?, artist?, album?, year?, genre?, track_number?, isrc?, comment?)` | Set the details REAPER writes into the WAV, MP3 and FLAC files it renders |
+
+### MIDI Operations (9 tools)
 
 | Tool | Description |
 |------|-------------|
@@ -506,6 +539,7 @@ Multi-take workflows: list/switch/delete takes, explode/crop, REAPER 7 fixed-lan
 | `delete_midi_note(track, item, note)` | Delete a note |
 | `clear_midi_item(track, item)` | Delete all notes |
 | `set_midi_note_velocity(track, item, note, vel)` | Change note velocity |
+| `summarize_midi_by_bar(track, item?, start_bar?, end_bar?, drum_names?)` | A MIDI part bar by bar: notes played, range, velocity, and the bars where the pattern changes |
 
 ### MIDI Utilities (14 tools)
 
@@ -588,12 +622,12 @@ instrument, or bends land on the wrong pitch.
 | `copy_selected_items()` | Copy to clipboard |
 | `paste_items()` | Paste from clipboard |
 
-### Markers & Regions (10 tools)
+### Markers & Regions (11 tools)
 
 | Tool | Description |
 |------|-------------|
-| `add_marker(pos, name, color)` | Add marker |
-| `add_region(start, end, name, color)` | Add region |
+| `add_marker(position?, name, color, bar?)` | Add marker at a position or at the start of a bar |
+| `add_region(start?, end?, name, color, start_bar?, end_bar?)` | Add region by seconds or by bars |
 | `get_markers()` | Get all markers |
 | `get_regions()` | Get all regions |
 | `delete_marker(index)` | Delete marker |
@@ -602,6 +636,7 @@ instrument, or bends land on the wrong pitch.
 | `rename_region(index, name)` | Rename a region, keeping its bounds and color |
 | `go_to_marker(index)` | Jump to marker |
 | `go_to_region(index)` | Jump to region start |
+| `add_regions(regions)` | Add many regions in one step, by seconds or by bars |
 
 ### Automation (8 tools)
 
@@ -626,7 +661,7 @@ instrument, or bends land on the wrong pitch.
 | `delete_fx_envelope_point(track, fx, param, point)` | Delete point from FX envelope |
 | `clear_fx_envelope(track, fx, param)` | Clear all points from FX envelope |
 
-### Selection & Editing (11 tools)
+### Selection & Editing (12 tools)
 
 | Tool | Description |
 |------|-------------|
@@ -641,14 +676,16 @@ instrument, or bends land on the wrong pitch.
 | `get_time_selection()` | Get time selection |
 | `clear_time_selection()` | Clear time selection |
 | `delete_selected_items()` | Delete selected items |
+| `set_ripple_editing(mode?)` | Set ripple editing to off, one track or all tracks, or report the mode |
 
-### Measurement (3 tools)
+### Measurement (4 tools)
 
 | Tool | Description |
 |------|-------------|
 | `measure_loudness(track, item, start, end)` | Integrated, short-term max and momentary max LUFS, loudness range, sample peak, true peak |
 | `measure_spectrum(track, item, start, end)` | Octave-band levels, spectral centroid, tilt, stereo correlation, side-to-mid, balance |
 | `find_silence(track, item, threshold_db, min_length_s)` | Quiet stretches of an item, or of every audio item on a track, in project seconds with edges measured to the sample |
+| `measure_tracks(track_indices?, start_time?, end_time?, spectrum?)` | `measure_loudness` for many tracks in one pass, and `measure_spectrum` with `spectrum` |
 
 `measure_loudness` and `measure_spectrum` measure the master mix unless you give them a track or an item. The loudness figures come
 from REAPER's own loudness measurement. True peak, the spectrum and the stereo figures come from the

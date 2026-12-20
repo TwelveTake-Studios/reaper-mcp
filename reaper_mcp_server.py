@@ -11,7 +11,7 @@ Author: TwelveTake Studios LLC
 License: MIT
 """
 
-__version__ = "1.15.0"
+__version__ = "1.16.0"
 
 import os
 import asyncio
@@ -118,7 +118,7 @@ BRIDGE_DIR = Path(os.getenv("REAPER_BRIDGE_DIR") or default_bridge_dir())
 BRIDGE_DIR_PROBLEM = bridge_dir_problem(BRIDGE_DIR)
 
 def min_bridge_version(platform: str = sys.platform) -> str:
-    return "1.15.0"
+    return "1.16.0"
 
 
 MIN_BRIDGE_VERSION = min_bridge_version()
@@ -213,6 +213,7 @@ ALLOWED_PATHS, ACCESS_PROBLEM = parse_allowed_paths(os.getenv("REAPER_MCP_ALLOWE
 ALLOW_UNSAVED = setting_on("REAPER_MCP_ALLOW_UNSAVED", True)
 ALLOW_ACTIONS = setting_on("REAPER_MCP_ALLOW_ACTIONS", False)
 DISABLED_TOOLS = parse_tool_list(os.getenv("REAPER_MCP_DISABLED_TOOLS"))
+TOOL_GROUPS_SETTING = parse_tool_list(os.getenv("REAPER_MCP_TOOL_GROUPS"))
 
 # Create MCP server
 mcp = FastMCP(
@@ -328,6 +329,22 @@ def _bridge_call_lock() -> asyncio.Lock:
             del _call_locks[stale]
         lock = _call_locks[loop] = asyncio.Lock()
     return lock
+
+
+def timeout_setting(timeout: Optional[float]) -> tuple:
+    def multiple_of(value: float) -> bool:
+        if timeout is None or value <= 0:
+            return False
+        ratio = timeout / value
+        return ratio >= 1 and abs(ratio - round(ratio)) < 1e-9
+
+    if timeout is not None and timeout == FILE_TIMEOUT and FILE_TIMEOUT >= FX_LOAD_TIMEOUT:
+        return "REAPER_FILE_TIMEOUT", "5.0"
+    if multiple_of(RENDER_TIMEOUT):
+        return "REAPER_RENDER_TIMEOUT", "600"
+    if multiple_of(FX_LOAD_TIMEOUT):
+        return "REAPER_FX_LOAD_TIMEOUT", "60"
+    return "REAPER_FILE_TIMEOUT", "5.0"
 
 
 async def reaper_call_file(func: str, args: list, timeout: float = None, calls: list = None) -> dict:
@@ -459,12 +476,7 @@ async def _send_and_wait(func: str, args: list, timeout: float, calls: list) -> 
         except:
             pass
 
-        if timeout is not None and timeout == RENDER_TIMEOUT:
-            setting, default = "REAPER_RENDER_TIMEOUT", "600"
-        elif timeout is not None and timeout == max(FILE_TIMEOUT, FX_LOAD_TIMEOUT):
-            setting, default = "REAPER_FX_LOAD_TIMEOUT", "60"
-        else:
-            setting, default = "REAPER_FILE_TIMEOUT", "5.0"
+        setting, default = timeout_setting(timeout)
         return {
             "ok": False,
             "error": f"{func} timed out after {deadline:g}s",
@@ -1881,7 +1893,9 @@ async def get_project_name() -> dict:
 
 @mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))
 async def get_tempo() -> dict:
-    """Get the tempo at project start as `ret`, and every tempo marker as `tempo_markers`."""
+    """Get the tempo at project start as `ret`, and every tempo marker as `tempo_markers`
+    ({index, position, bar, beat, bpm, ramp, numerator and denominator where the time signature changes;
+    time and linear repeat position and ramp}), the same fields add_tempo_marker returns."""
     return await reaper_call("GetTempoMap")
 
 
@@ -4027,10 +4041,363 @@ async def remove_silence(track_index: int, item_index: Optional[int] = None, thr
                              threshold_db, min_length_s, padding_s, fade_s, ripple, timeout=RENDER_TIMEOUT)
 
 
+# --- TIMING AND DELIVERY ---
+
+RIPPLE_MODES_EDITING = ("off", "track", "all")
+DRUM_NAME_MODES = ("auto", "gm", "none")
+METADATA_FIELDS = ("title", "artist", "album", "year", "genre", "track_number", "isrc", "comment")
+
+
+def _given(**values) -> dict:
+    return {key: value for key, value in values.items() if value is not None}
+
+
+def _finite_or_error(**values) -> Optional[dict]:
+    for name, value in values.items():
+        if value is not None and not (isinstance(value, (int, float)) and math.isfinite(value)):
+            return {"ok": False, "error": f"{name} must be a number (got {value!r})"}
+    return None
+
+
+@mcp.tool(annotations=ToolAnnotations(destructiveHint=False))
+async def add_tempo_marker(bpm: Optional[float] = None, bar: Optional[int] = None, position: Optional[float] = None,
+                           numerator: Optional[int] = None, denominator: Optional[int] = None, ramp: bool = False,
+                           keep_audio_in_place: bool = False, ramp_to_bpm: Optional[float] = None,
+                           ramp_to_bar: Optional[int] = None) -> dict:
+    """
+    Add a tempo and/or time signature change at a bar (as REAPER numbers them) or a position in
+    seconds. A change already at that spot is edited instead. ramp: the tempo moves gradually to
+    the next marker's tempo; a marker given only a time signature keeps following the tempo before
+    it and has no tempo to ramp to. ramp_to_bpm with ramp_to_bar makes a whole gradual change in one
+    step ("speed up from bar 5 to 160 by bar 9"): the tempo starts at bpm (default: the tempo already
+    playing there) and reaches ramp_to_bpm on the downbeat of ramp_to_bar, keeping any time signature
+    there; refused if a tempo marker lies in between. Audio and MIDI after the change move and change
+    speed as the project's timebase says, as when done by hand; keep_audio_in_place keeps audio items'
+    time, length and speed (MIDI still follows).
+
+    Returns:
+        tempo_markers, marker_index, ramp_end_index (with ramp_to_bar), moved (items whose position,
+        length or rate changed), kept_in_place (count).
+    """
+    err = _finite_or_error(bpm=bpm, position=position, ramp_to_bpm=ramp_to_bpm)
+    if err:
+        return err
+    return await reaper_call("AddTempoMarker", _given(bpm=bpm, bar=bar, position=position, numerator=numerator,
+                                                      denominator=denominator, ramp=ramp,
+                                                      keep_audio_in_place=keep_audio_in_place,
+                                                      ramp_to_bpm=ramp_to_bpm, ramp_to_bar=ramp_to_bar))
+
+
+@mcp.tool(annotations=ToolAnnotations(destructiveHint=False))
+async def set_tempo_marker(marker_index: int, bpm: Optional[float] = None, bar: Optional[int] = None,
+                           position: Optional[float] = None, numerator: Optional[int] = None,
+                           denominator: Optional[int] = None, ramp: Optional[bool] = None,
+                           keep_audio_in_place: bool = False) -> dict:
+    """
+    Change a tempo marker (index from get_tempo): only the given values change; bar or position
+    moves it. Same response and keep_audio_in_place as add_tempo_marker.
+    """
+    err = _validate_indices(marker_index=marker_index) or _finite_or_error(bpm=bpm, position=position)
+    if err:
+        return err
+    return await reaper_call("SetTempoMarker", marker_index,
+                             _given(bpm=bpm, bar=bar, position=position, numerator=numerator,
+                                    denominator=denominator, ramp=ramp, keep_audio_in_place=keep_audio_in_place))
+
+
+@mcp.tool(annotations=ToolAnnotations(destructiveHint=True))
+async def delete_tempo_marker(marker_index: int, keep_audio_in_place: bool = False) -> dict:
+    """Delete a tempo marker (index from get_tempo). Same response as add_tempo_marker."""
+    err = _validate_indices(marker_index=marker_index)
+    if err:
+        return err
+    return await reaper_call("DeleteTempoMarker", marker_index, keep_audio_in_place)
+
+
+@mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))
+async def convert_position(seconds: Optional[float] = None, bar: Optional[int] = None, beat: float = 1.0) -> dict:
+    """
+    Convert seconds to bar and beat, or a bar (and beat, 1 = the downbeat) to seconds, through
+    every tempo and time signature change. Bars are numbered as REAPER shows them.
+
+    Returns:
+        seconds, bar, beat, numerator, denominator, bpm (at that point).
+    """
+    err = _finite_or_error(seconds=seconds, beat=beat)
+    if err:
+        return err
+    return await reaper_call("ConvertPosition", _given(seconds=seconds, bar=bar, beat=None if seconds is not None else beat))
+
+
+@mcp.tool(annotations=ToolAnnotations(destructiveHint=False))
+async def set_metronome(enabled: Optional[bool] = None) -> dict:
+    """Turn REAPER's metronome on or off; with no argument, report whether it is on."""
+    return await reaper_call("SetMetronome", _given(enabled=enabled))
+
+
+@mcp.tool(annotations=ToolAnnotations(destructiveHint=False))
+async def set_ripple_editing(mode: Optional[str] = None) -> dict:
+    """
+    Set ripple editing: off, track (moves later items on the same track) or all (every track).
+    With no argument, report the mode.
+    """
+    if mode is not None and mode not in RIPPLE_MODES_EDITING:
+        return {"ok": False, "error": f"mode must be one of {', '.join(RIPPLE_MODES_EDITING)} (got {mode!r})"}
+    return await reaper_call("SetRippleEditing", _given(mode=mode))
+
+
+async def _region_bounds(region_index: int):
+    regions = await reaper_call("GetProjectRegions")
+    if not regions.get("ok"):
+        return None, regions
+    region = next((r for r in regions.get("regions") or [] if r.get("index") == region_index), None)
+    if region is None:
+        return None, {"ok": False, "error": f"No region numbered {region_index}"}
+    return region, None
+
+
+@mcp.tool(annotations=ToolAnnotations(destructiveHint=True))
+async def render_stems(output_folder: str, track_indices: Optional[List[int]] = None, through_master: bool = False,
+                       start_time: Optional[float] = None, end_time: Optional[float] = None,
+                       region_index: Optional[int] = None, name_pattern: str = "$track", overwrite: bool = False,
+                       skip_postprocessing: bool = False) -> dict:
+    """
+    Render one WAV file per track into output_folder. Default tracks: every track with its own
+    items; a folder track renders its whole folder. Each stem has the track's FX, volume and pan;
+    through_master adds the master's FX and fader (one render per track). Range: the whole project,
+    start_time/end_time, or a region. name_pattern uses REAPER's wildcards ($track, $tracknumber,
+    $project); repeated track names get the track number. Existing files are refused unless
+    overwrite.
+
+    Returns:
+        stems: [{track_index, track_name, file, peak_dbfs, silent}], folder; a note names silent stems.
+    """
+    err = _finite_or_error(start_time=start_time, end_time=end_time)
+    if err:
+        return err
+    if region_index is not None:
+        if start_time is not None or end_time is not None:
+            return {"ok": False, "error": "Give region_index or start_time and end_time, not both"}
+        region, err = await _region_bounds(region_index)
+        if err:
+            return err
+        start_time, end_time = region["start"], region["end"]
+    if track_indices is not None:
+        err = _validate_indices(**{f"track_indices[{i}]": t for i, t in enumerate(track_indices)})
+        if err:
+            return err
+    passes = 1
+    if through_master:
+        count = len(track_indices) if track_indices is not None else None
+        if count is None:
+            tracks = await reaper_call("CountTracks", 0)
+            count = int(tracks.get("ret") or 1) if tracks.get("ok") else 1
+        passes = max(1, count)
+    return await reaper_call("RenderStems",
+                             _given(folder=output_folder, tracks=track_indices, through_master=through_master,
+                                    start_time=start_time, end_time=end_time, pattern=name_pattern,
+                                    overwrite=overwrite, skip_postprocessing=skip_postprocessing),
+                             timeout=RENDER_TIMEOUT * passes)
+
+
+@mcp.tool(annotations=ToolAnnotations(destructiveHint=True))
+async def render_regions(output_folder: str, region_indices: Optional[List[int]] = None,
+                         name_pattern: Optional[str] = None, tail_seconds: float = 0, overwrite: bool = False,
+                         skip_postprocessing: bool = False) -> dict:
+    """
+    Render the master mix of each region (numbers from get_regions; default all) to its own WAV
+    file in output_folder, named after the region, with the region number added when names
+    repeat. name_pattern may use $region and $regionnumber. Existing files are refused unless
+    overwrite.
+
+    Returns:
+        files: [{region_index, name, start, end, file, peak_dbfs, silent}], folder.
+    """
+    err = _finite_or_error(tail_seconds=tail_seconds)
+    if err:
+        return err
+    count = len(region_indices) if region_indices is not None else None
+    if count is None:
+        regions = await reaper_call("GetProjectRegions")
+        count = len(regions.get("regions") or []) if regions.get("ok") else 1
+    return await reaper_call("RenderRegions",
+                             _given(folder=output_folder, regions=region_indices, pattern=name_pattern,
+                                    tail=tail_seconds, overwrite=overwrite, skip_postprocessing=skip_postprocessing),
+                             timeout=RENDER_TIMEOUT * max(1, count))
+
+
+@mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))
+async def get_render_metadata() -> dict:
+    """The title, artist and other details written into rendered files, and whether embedding is on."""
+    return await reaper_call("GetRenderMetadata")
+
+
+@mcp.tool(annotations=ToolAnnotations(destructiveHint=False))
+async def set_render_metadata(title: Optional[str] = None, artist: Optional[str] = None,
+                              album: Optional[str] = None, year: Optional[str] = None,
+                              genre: Optional[str] = None, track_number: Optional[str] = None,
+                              isrc: Optional[str] = None, comment: Optional[str] = None) -> dict:
+    """
+    Set the details written into rendered WAV, MP3 and FLAC files; "" clears one. Setting any
+    turns on the project's "Embed metadata" render option (embed_turned_on).
+    """
+    fields = _given(title=title, artist=artist, album=album, year=year, genre=genre, track_number=track_number,
+                    isrc=isrc, comment=comment)
+    if not fields:
+        return {"ok": False, "error": "Nothing to change: give title, artist, album, year, genre, track_number, "
+                                      "isrc or comment"}
+    return await reaper_call("SetRenderMetadata", {key: str(value) for key, value in fields.items()})
+
+
+@mcp.tool(annotations=ToolAnnotations(destructiveHint=False))
+async def save_fx_chain(track_index: int, name: str, fx_indices: Optional[List[int]] = None,
+                        item_index: Optional[int] = None, take_index: Optional[int] = None,
+                        overwrite: bool = False) -> dict:
+    """
+    Save a track's FX (or an item's take FX), all or fx_indices, with their settings as an FX
+    chain in REAPER's FX chains folder, by name.
+    """
+    err = _validate_indices(**_given(item_index=item_index, take_index=take_index))
+    if err:
+        return err
+    location = _fx_location(item_index, take_index)
+    return await reaper_call("SaveFXChain", track_index, name, list(fx_indices or []),
+                             location[0], location[1], overwrite)
+
+
+@mcp.tool(annotations=ToolAnnotations(destructiveHint=False))
+async def load_fx_chain(track_index: int, name: str, position: Optional[int] = None,
+                        item_index: Optional[int] = None, take_index: Optional[int] = None) -> dict:
+    """
+    Add a saved FX chain to a track (or an item's take), at the end or at position.
+
+    Returns:
+        fx: [{fx_index, name}] added.
+    """
+    err = _validate_indices(**_given(position=position, item_index=item_index, take_index=take_index))
+    if err:
+        return err
+    location = _fx_location(item_index, take_index)
+    return await reaper_call("LoadFXChain", track_index, name, -1 if position is None else position,
+                             location[0], location[1],
+                             timeout=max(FILE_TIMEOUT, FX_LOAD_TIMEOUT))
+
+
+@mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))
+async def list_fx_chains(name_contains: str = "") -> dict:
+    """List saved FX chains. loadable is false for chains in subfolders, which REAPER loads only by hand."""
+    return await reaper_call("ListFXChains", name_contains)
+
+
+@mcp.tool(annotations=ToolAnnotations(destructiveHint=False))
+async def save_track_template(track_indices: List[int], name: str, include_items: bool = False,
+                              overwrite: bool = False) -> dict:
+    """
+    Save tracks as a REAPER track template by name ("Guitars/Rhythm" saves in a subfolder). A
+    folder track brings its children. Items are left out unless include_items.
+    """
+    err = _validate_indices(**{f"track_indices[{i}]": t for i, t in enumerate(track_indices)})
+    if err:
+        return err
+    return await reaper_call("SaveTrackTemplate", list(track_indices), name, include_items, overwrite)
+
+
+@mcp.tool(annotations=ToolAnnotations(destructiveHint=False))
+async def apply_track_template(name: str, after_track_index: Optional[int] = None) -> dict:
+    """
+    Add the tracks of a saved track template after after_track_index (-1 = at the top; default
+    at the end).
+
+    Returns:
+        tracks: [{track_index, name}] added.
+    """
+    return await reaper_call("ApplyTrackTemplate", name, -2 if after_track_index is None else after_track_index,
+                             timeout=max(FILE_TIMEOUT, FX_LOAD_TIMEOUT))
+
+
+@mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))
+async def list_track_templates(name_contains: str = "") -> dict:
+    """List saved track templates by name."""
+    return await reaper_call("ListTrackTemplates", name_contains)
+
+
+@mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))
+async def measure_tracks(track_indices: Optional[List[int]] = None, start_time: Optional[float] = None,
+                         end_time: Optional[float] = None, spectrum: bool = False) -> dict:
+    """
+    Measure many tracks (default every track) in one pass: measure_loudness's figures for each,
+    and with spectrum also measure_spectrum's. Each track is measured at its output, after its FX
+    and fader; a folder track includes its children.
+
+    Returns:
+        tracks: [{track_index, name, ...measure_loudness fields}], missing_files.
+    """
+    err = _finite_or_error(start_time=start_time, end_time=end_time)
+    if err:
+        return err
+    if track_indices is not None:
+        err = _validate_indices(**{f"track_indices[{i}]": t for i, t in enumerate(track_indices)})
+        if err:
+            return err
+    return await reaper_call("MeasureTracks",
+                             _given(tracks=track_indices, start_time=start_time, end_time=end_time,
+                                    spectrum=spectrum, audible_db=MEASURE_AUDIBLE_DB),
+                             timeout=RENDER_TIMEOUT)
+
+
+REGION_KEYS = frozenset({"name", "start", "end", "start_bar", "end_bar", "color"})
+
+
+@mcp.tool(annotations=ToolAnnotations(destructiveHint=False))
+async def add_regions(regions: List[dict]) -> dict:
+    """
+    Add many regions in one step, for marking a song's sections. Each region: {name, start, end}
+    in seconds, or {name, start_bar, end_bar} with end_bar included; optional color.
+
+    Returns:
+        regions: [{index, name, start, end}].
+    """
+    if not regions:
+        return {"ok": False, "error": "regions must list at least one region"}
+    cleaned = []
+    for number, region in enumerate(regions, 1):
+        if not isinstance(region, dict):
+            return {"ok": False, "error": f"Region {number} must be an object"}
+        unknown = sorted(set(region) - REGION_KEYS)
+        if unknown:
+            return {"ok": False, "error": f"Region {number} has unknown keys: {', '.join(unknown)}"}
+        cleaned.append({key: value for key, value in region.items() if value is not None})
+    return await reaper_call("AddRegions", cleaned)
+
+
+@mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))
+async def summarize_midi_by_bar(track_index: int, item_index: Optional[int] = None,
+                                start_bar: Optional[int] = None, end_bar: Optional[int] = None,
+                                drum_names: str = "auto") -> dict:
+    """
+    Summarize a MIDI part bar by bar, to find a song's sections: per bar the notes played with
+    counts, lowest and highest note and average velocity; changes lists the bars where the set of
+    notes changes, where sections usually start. Default every MIDI item on the track. drum_names:
+    auto (the track's note names, else General MIDI drum names on channel 10), gm, or none.
+
+    Returns:
+        bars: [{bar, notes, pitches: [{pitch, name, count}], low, high, low_name, high_name,
+        velocity}], changes: [{bar, added, removed}], notes.
+    """
+    if drum_names not in DRUM_NAME_MODES:
+        return {"ok": False, "error": f"drum_names must be one of {', '.join(DRUM_NAME_MODES)} (got {drum_names!r})"}
+    err = _validate_indices(track_index=track_index, **_given(item_index=item_index))
+    if err:
+        return err
+    return await reaper_call("MidiByBar", track_index,
+                             _given(item_index=item_index, start_bar=start_bar, end_bar=end_bar, drum_names=drum_names))
+
+
 # --- MARKERS AND REGIONS ---
 
 @mcp.tool(annotations=ToolAnnotations(destructiveHint=False))
-async def add_marker(position: float, name: str = "", color: int = 0) -> dict:
+async def add_marker(position: Optional[float] = None, name: str = "", color: int = 0,
+                     bar: Optional[int] = None) -> dict:
     """
     Add a marker at a position.
 
@@ -4038,15 +4405,24 @@ async def add_marker(position: float, name: str = "", color: int = 0) -> dict:
         position: Position in seconds.
         name: Marker name.
         color: Marker color (0 = default).
+        bar: Instead of position, the start of a bar as REAPER numbers them.
 
     Returns:
         Object with marker index.
     """
+    if (position is None) == (bar is None):
+        return {"ok": False, "error": "Give position or bar"}
+    if bar is not None:
+        converted = await reaper_call("ConvertPosition", {"bar": bar})
+        if not converted.get("ok"):
+            return converted
+        position = converted["seconds"]
     return await reaper_call("AddProjectMarker2", 0, False, position, 0, name, -1, color)
 
 
 @mcp.tool(annotations=ToolAnnotations(destructiveHint=False))
-async def add_region(start: float, end: float, name: str = "", color: int = 0) -> dict:
+async def add_region(start: Optional[float] = None, end: Optional[float] = None, name: str = "", color: int = 0,
+                     start_bar: Optional[int] = None, end_bar: Optional[int] = None) -> dict:
     """
     Add a region.
 
@@ -4055,10 +4431,20 @@ async def add_region(start: float, end: float, name: str = "", color: int = 0) -
         end: End position in seconds.
         name: Region name.
         color: Region color (0 = default).
+        start_bar, end_bar: Instead of start and end, bars as REAPER numbers them (end_bar included).
 
     Returns:
         Object with region index.
     """
+    if start_bar is not None or end_bar is not None:
+        if start is not None or end is not None:
+            return {"ok": False, "error": "Give start and end, or start_bar and end_bar, not both"}
+        result = await reaper_call("AddRegions", [_given(name=name, start_bar=start_bar, end_bar=end_bar, color=color)])
+        if result.get("ok") and result.get("regions"):
+            result["ret"] = result["regions"][0].get("index")
+        return result
+    if start is None or end is None:
+        return {"ok": False, "error": "Give start and end, or start_bar and end_bar"}
     return await reaper_call("AddProjectMarker2", 0, True, start, end, name, -1, color)
 
 
@@ -5193,6 +5579,8 @@ UNDO_EXEMPT_TOOLS = frozenset({
     "set_time_selection", "clear_time_selection", "clear_all_peak_indicators",
     "create_project", "open_project", "save_project",
     "render_project", "render_region", "save_fx_preset",
+    "render_stems", "render_regions", "save_fx_chain", "save_track_template",
+    "set_metronome", "set_ripple_editing", "set_render_metadata",
     "run_action", "run_action_by_name",
 })
 
@@ -5257,6 +5645,8 @@ PATH_ARGUMENTS = {
     "insert_audio_file": "file_path",
     "render_project": "output_path",
     "render_region": "output_path",
+    "render_stems": "output_folder",
+    "render_regions": "output_folder",
     "get_project_file_fx": "rpp_path",
     "import_fx_from_project": "rpp_path",
 }
@@ -5369,7 +5759,95 @@ def remove_disabled_tools(names: list, server=None) -> tuple:
     return removed, unknown
 
 
+TOOL_GROUPS = {
+    "core": (
+        "get_project_summary", "get_project_name", "get_project_path", "get_project_length", "save_project",
+        "open_project", "create_project", "undo", "redo", "get_undo_state", "run_action", "run_action_by_name",
+        "play", "stop", "pause", "record", "get_play_state", "get_play_position", "get_cursor_position",
+        "set_cursor_position", "get_play_rate", "set_play_rate", "toggle_repeat", "get_repeat_state",
+        "zoom_to_selection", "zoom_to_project", "get_track_count", "get_track", "get_all_tracks", "get_master_track",
+    ),
+    "tracks": (
+        "insert_track", "create_click_track", "delete_track", "set_track_name", "set_track_volume", "set_track_pan",
+        "set_track_mute", "set_track_solo", "move_tracks", "set_track_display", "set_track_phase", "set_track_width",
+        "set_track_as_folder", "arm_track", "set_track_input", "set_track_monitor", "set_track_color",
+        "get_track_peak", "get_track_peak_hold", "clear_all_peak_indicators", "get_track_master_send",
+        "set_track_master_send", "select_track", "select_all_tracks", "unselect_all_tracks", "get_selected_tracks",
+        "save_track_template", "apply_track_template", "list_track_templates",
+    ),
+    "mixing": (
+        "track_fx_get_count", "track_fx_get_list", "track_fx_add_by_name", "track_fx_move", "track_fx_copy_to_track",
+        "get_project_file_fx", "import_fx_from_project", "track_fx_delete", "track_fx_get_name",
+        "track_fx_get_enabled", "track_fx_set_enabled", "track_fx_set_oversampling", "track_fx_get_num_params",
+        "track_fx_get_param_name", "track_fx_get_param", "track_fx_set_param", "take_fx_get_count",
+        "take_fx_get_list", "take_fx_add_by_name", "take_fx_delete", "take_fx_get_name", "take_fx_get_enabled",
+        "take_fx_set_enabled", "take_fx_get_num_params", "take_fx_get_param_name", "take_fx_get_param",
+        "take_fx_set_param", "create_send", "delete_send", "set_send_volume", "get_track_num_sends",
+        "set_send_dest_channels", "set_send_source_channels", "setup_sidechain_send", "configure_reacomp_sidechain",
+        "setup_sidechain_compression", "add_mastering_chain", "add_parallel_compression", "create_bus", "add_eq",
+        "add_compressor", "add_limiter", "get_fx_presets", "get_fx_preset", "set_fx_preset", "save_fx_preset",
+        "get_eq_bands", "set_eq_band", "get_eq_band_enabled", "set_eq_band_enabled", "find_eq",
+        "get_track_fx_chunk", "get_track_sends", "set_send", "get_fx_params", "set_fx_param", "list_installed_fx",
+        "save_fx_chain", "load_fx_chain", "list_fx_chains",
+    ),
+    "midi": (
+        "create_midi_item", "get_midi_item", "add_midi_note", "add_midi_notes_batch", "get_midi_notes",
+        "delete_midi_note", "clear_midi_item", "set_midi_note_velocity", "add_midi_cc", "add_midi_cc_ramp",
+        "add_pitch_bend", "add_pitch_bend_ramp", "add_program_change", "add_aftertouch", "add_midi_events_batch",
+        "get_midi_events", "set_midi_event", "delete_midi_events", "transpose_midi_notes", "nudge_midi_notes",
+        "get_selected_midi_notes", "select_midi_notes", "set_midi_note", "ramp_midi_note_velocities",
+        "scale_midi_note_velocities", "strum_midi_notes", "snap_midi_notes_to_scale", "quantize_midi_notes",
+        "stretch_midi_notes", "legato_midi_notes", "humanize_midi_notes", "remove_overlapping_midi_notes",
+        "summarize_midi_by_bar",
+    ),
+    "editing": (
+        "insert_audio_file", "get_track_items", "get_item_info", "set_item_position", "set_item_length",
+        "delete_item", "duplicate_item", "split_item", "set_item_mute", "set_item_volume", "set_item_fade_in",
+        "set_item_fade_out", "get_takes", "get_active_take", "set_active_take", "set_take_name", "explode_takes",
+        "crop_to_active_take", "delete_take", "select_comp_lane", "select_all_items", "unselect_all_items",
+        "get_selected_items", "copy_selected_items", "cut_selected_items", "paste_items", "delete_selected_items",
+        "set_time_selection", "get_time_selection", "clear_time_selection", "glue_items", "reverse_items",
+        "normalize_items", "set_item_rate", "render_item_fx", "remove_silence", "find_silence",
+        "set_ripple_editing",
+    ),
+    "markers": (
+        "add_marker", "add_region", "get_markers", "get_regions", "delete_marker", "delete_region", "rename_marker",
+        "rename_region", "go_to_marker", "go_to_region", "add_regions", "get_tempo", "get_time_signature",
+        "set_tempo", "set_time_signature", "add_tempo_marker", "set_tempo_marker", "delete_tempo_marker",
+        "convert_position", "set_metronome",
+    ),
+    "automation": (
+        "get_track_envelope", "get_envelope_point_count", "add_envelope_point", "get_envelope_points",
+        "delete_envelope_point", "clear_envelope", "set_track_automation_mode", "arm_track_envelope",
+        "get_fx_envelope", "add_fx_envelope_point", "get_fx_envelope_points", "delete_fx_envelope_point",
+        "clear_fx_envelope",
+    ),
+    "delivery": (
+        "render_project", "render_region", "render_stems", "render_regions", "get_render_metadata",
+        "set_render_metadata", "measure_loudness", "measure_spectrum", "measure_tracks",
+    ),
+}
+
+
+def tools_outside_groups(groups: list) -> tuple:
+    if not groups:
+        return [], [], []
+    unknown = [g for g in groups if g not in TOOL_GROUPS]
+    wanted = {"core"} | {g for g in groups if g in TOOL_GROUPS}
+    off = [g for g in TOOL_GROUPS if g not in wanted]
+    names = [name for g in off for name in TOOL_GROUPS[g]]
+    return names, off, unknown
+
+
+GROUP_TOOLS_OFF, TOOL_GROUPS_OFF, TOOL_GROUPS_UNKNOWN = tools_outside_groups(TOOL_GROUPS_SETTING)
 DISABLED_TOOLS_REMOVED, DISABLED_TOOLS_UNKNOWN = remove_disabled_tools(DISABLED_TOOLS)
+remove_disabled_tools(GROUP_TOOLS_OFF)
+if TOOL_GROUPS_OFF:
+    mcp._mcp_server.instructions = (mcp._mcp_server.instructions or "") + (
+        "\n\nThese tool groups are turned off by the user's REAPER_MCP_TOOL_GROUPS setting: "
+        + ", ".join(TOOL_GROUPS_OFF)
+        + ". If a request needs one, tell the user which group to add to that setting."
+    )
 
 
 def access_summary() -> list:
@@ -5387,6 +5865,11 @@ def access_summary() -> list:
         lines.append("disabled tools: " + ", ".join(DISABLED_TOOLS_REMOVED))
     if DISABLED_TOOLS_UNKNOWN:
         lines.append("REAPER_MCP_DISABLED_TOOLS names no such tool: " + ", ".join(DISABLED_TOOLS_UNKNOWN))
+    if TOOL_GROUPS_OFF:
+        lines.append("tool groups off: " + ", ".join(TOOL_GROUPS_OFF))
+    if TOOL_GROUPS_UNKNOWN:
+        lines.append("REAPER_MCP_TOOL_GROUPS names no such group: " + ", ".join(TOOL_GROUPS_UNKNOWN)
+                     + " (groups: " + ", ".join(g for g in TOOL_GROUPS if g != "core") + ")")
     return lines
 
 
@@ -5410,7 +5893,7 @@ USAGE = f"""twelvetake-reaper-mcp {__version__}
                                              already installed (a ReaPack copy is preferred).
   twelvetake-reaper-mcp --remove-autostart   Remove that block, leaving the rest of the file.
   twelvetake-reaper-mcp --reload-bridge      Ask the running bridge to reload its script.
-  twelvetake-reaper-mcp --show-access        Print the folder limits and disabled tools in force.
+  twelvetake-reaper-mcp --show-access        Print the folder limits, disabled tools and tool groups in force.
   twelvetake-reaper-mcp --version            Print the version.
 
 If REAPER is running a bridge from 1.7.8 on, --install-bridge reloads it for you.
@@ -5419,10 +5902,12 @@ Otherwise load it once in REAPER: Actions > Show action list > Load ReaScript, s
 
 Environment:
   REAPER_BRIDGE_DIR       Override the bridge data directory.
-  REAPER_RENDER_TIMEOUT   Seconds to wait for render_project, measure_loudness and
-                          measure_spectrum to finish (default 600).
+  REAPER_RENDER_TIMEOUT   Seconds to wait for a render or a measurement to finish,
+                          for each file with stems through the master and region
+                          files (default 600).
   REAPER_FX_LOAD_TIMEOUT  Seconds to wait for a plugin to load when one is added or
-                          copied, and for each FX import_fx_from_project loads
+                          copied, when an FX chain or track template is loaded,
+                          and for each FX import_fx_from_project loads
                           (default 60).
   REAPER_MEASURE_AUDIBLE_DB
                           Level in dBFS above which measure_loudness and
@@ -5443,6 +5928,10 @@ Environment:
   REAPER_MCP_DISABLED_TOOLS
                           Comma-separated tool names the server does not offer
                           (default: none).
+  REAPER_MCP_TOOL_GROUPS  Comma-separated groups of tools to offer: tracks, mixing,
+                          midi, editing, markers, automation, delivery. The core tools
+                          (project, transport, undo, actions) are always offered
+                          (default: unset, every group).
 """
 
 

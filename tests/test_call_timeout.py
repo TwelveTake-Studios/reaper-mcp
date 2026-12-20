@@ -185,3 +185,24 @@ def test_calls_sent_together_each_get_their_full_deadline(monkeypatch, tmp_path)
     results = run(scenario())
     assert all(r.get("ok") for r in results), results
     assert in_flight == [1, 1, 1], "only one request may be waiting on the bridge at a time"
+
+
+@pytest.mark.parametrize("call", [
+    lambda: srv.render_stems("/tmp/stems", track_indices=[0, 1, 2], through_master=True),
+    lambda: srv.render_regions("/tmp/regions", region_indices=[0, 1]),
+], ids=["render_stems", "render_regions"])
+def test_a_timeout_over_several_renders_names_the_render_setting(unanswered_bridge_dir, call):
+    result = run(call())
+    assert result["ok"] is False
+    assert "REAPER_RENDER_TIMEOUT" in result["hint"]
+    assert "REAPER_FILE_TIMEOUT" not in result["hint"]
+
+
+def test_a_timeout_over_several_plugin_loads_names_the_plugin_setting(monkeypatch):
+    monkeypatch.setattr(srv, "FILE_TIMEOUT", 5.0)
+    monkeypatch.setattr(srv, "RENDER_TIMEOUT", 600.0)
+    monkeypatch.setattr(srv, "FX_LOAD_TIMEOUT", 60.0)
+    assert srv.timeout_setting(180.0)[0] == "REAPER_FX_LOAD_TIMEOUT"
+    assert srv.timeout_setting(60.0)[0] == "REAPER_FX_LOAD_TIMEOUT"
+    assert srv.timeout_setting(1800.0)[0] == "REAPER_RENDER_TIMEOUT"
+    assert srv.timeout_setting(None)[0] == "REAPER_FILE_TIMEOUT"
