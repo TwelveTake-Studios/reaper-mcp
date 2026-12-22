@@ -17,7 +17,7 @@ Free and open source. Windows, macOS and Linux. Works with Claude Desktop, Claud
 desktop app, Codex, Gemini CLI, GitHub Copilot, Cursor and other AI apps that support MCP servers.
 [twelvetake.com/tools/reaper-mcp](https://twelvetake.com/tools/reaper-mcp/)
 
-**Version:** 1.16.0
+**Version:** 1.17.0
 
 ## What It Does
 
@@ -117,7 +117,7 @@ add the markers for you.
 
 ## Testing
 
-Every release is tested inside REAPER before it ships. Version 1.16.0 passed 476 checks in
+Every release is tested inside REAPER before it ships. Version 1.17.0 passed 491 checks in
 REAPER 7.86. Its loudness readings are checked against the reference recordings broadcasters use to
 test loudness meters, and they match within the published limits.
 
@@ -343,7 +343,7 @@ To report a problem in the code or to contribute, use
 
 Your assistant chooses these tools itself. This list is for AI assistants and developers.
 
-### Track Operations (29 tools)
+### Track Operations (30 tools)
 
 | Tool | Description |
 |------|-------------|
@@ -361,6 +361,7 @@ Your assistant chooses these tools itself. This list is for AI assistants and de
 | `set_track_solo(index, solo)` | Solo/unsolo track |
 | `set_track_phase(index, invert)` | Invert phase |
 | `set_track_width(index, width)` | Set stereo width (0-2) |
+| `set_track_channels(index, channels)` | Set how many channels a track carries, such as 32 for a drum plugin's separate outputs |
 | `set_track_color(index, r, g, b)` | Set track color |
 | `get_track_peak(index, channel)` | Get current peak level (dB) |
 | `get_track_peak_hold(index, channel)` | Get held peak since last reset (dB) |
@@ -408,7 +409,7 @@ Your assistant chooses these tools itself. This list is for AI assistants and de
 | `load_fx_chain(track_index, name, position?, item_index?, take_index?)` | Add a saved FX chain to a track or take, at the end or at a position |
 | `list_fx_chains(name_contains?)` | List saved FX chains |
 
-### ReaEQ Operations (5 tools)
+### ReaEQ Operations (6 tools)
 
 Dedicated ReaEQ band control using REAPER's EQ-specific API, which handles ReaEQ's
 non-linear parameter curves (dB gain, log frequency, log Q) correctly.
@@ -416,10 +417,11 @@ non-linear parameter curves (dB gain, log frequency, log Q) correctly.
 | Tool | Description |
 |------|-------------|
 | `find_eq(track, instantiate?)` | Find ReaEQ on a track (optionally add it) |
-| `get_eq_bands(track, fx)` | Read all ReaEQ bands with human-readable values |
+| `get_eq_bands(track, fx)` | Read all ReaEQ bands with human-readable values, each band's type and whether it is on |
 | `set_eq_band(track, fx, bandtype, bandidx, paramtype, value, is_normalized?)` | Set a band parameter (Hz, dB, or Q) |
 | `get_eq_band_enabled(track, fx, bandtype, bandidx?)` | Check whether a band is enabled |
 | `set_eq_band_enabled(track, fx, bandtype, bandidx?, enabled?)` | Enable/disable a band |
+| `set_eq_band_type(track, fx, band, band_type, enabled?)` | Change a band's type (High Pass, Low Pass, Notch and the rest) and switch it on or off |
 
 ### Take FX Operations (11 tools)
 
@@ -695,12 +697,13 @@ The release tests check these measurements against the EBU's test signals: Tech 
 loudness and 15 to 19 for true peak, and Tech 3342 cases 1 to 4 for loudness range, within the
 published tolerances.
 
-### Mixing Helpers (6 tools)
+### Mixing Helpers (7 tools)
 
 | Tool | Description |
 |------|-------------|
 | `add_mastering_chain()` | Add ReaEQ, ReaComp, ReaEQ and ReaLimit to master |
 | `add_parallel_compression(track, db)` | Set up NY compression |
+| `add_reverse_reverb(track, words, ...)` | A reverse reverb swell into the first word of each line, handing off to the voice, with REAPER's own plugins |
 | `create_bus(name, tracks, keep_direct?)` | Route tracks through a new submix bus; `keep_direct` makes it a parallel bus |
 | `add_eq(track)` | Add ReaEQ |
 | `add_compressor(track)` | Add ReaComp |

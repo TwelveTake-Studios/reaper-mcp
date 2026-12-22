@@ -15,6 +15,7 @@ at_exit = {}
 clock = 1000
 gmem = {}
 calls = {}
+project_info = {RENDER_ADDTOPROJ = 0}
 analyzer_installed = true
 analyzer_protocol = 2
 stats_text = nil
@@ -49,7 +50,8 @@ local function render_stats(action)
     if fail_render then error("render blew up") end
     offline_at_measure = 0
     for _, it in ipairs(all_items()) do if it.source.rate <= 0 then offline_at_measure = offline_at_measure + 1 end end
-    local snap = {action = action, ts = {ts[1], ts[2]}, selected = {}, muted = {}, track_count = #tracks, sends = {}}
+    local snap = {action = action, ts = {ts[1], ts[2]}, selected = {}, muted = {}, track_count = #tracks, sends = {},
+                  addtoproj = project_info.RENDER_ADDTOPROJ}
     for i, t in ipairs(tracks) do if t.selected then snap.selected[#snap.selected + 1] = t.name end end
     for _, t in ipairs(tracks) do
         for _, sd in ipairs(t.sends) do
@@ -203,6 +205,10 @@ reaper = {
     gmem_attach = function() end,
     gmem_write = function(i, v) gmem[i] = v end,
     gmem_read = function(i) return gmem[i] or 0 end,
+    GetSetProjectInfo = function(_, key, value, set)
+        if set then project_info[key] = value end
+        return project_info[key] or 0
+    end,
     GetSetProjectInfo_String = function(_, key, value)
         if key == "RENDER_STATS" then return true, render_stats(value) end
         return true, ""
@@ -355,6 +361,15 @@ def test_master_loudness_restores_everything(bridge, before):
     assert "note" not in res
     assert last_call(bridge)["action"] == "42440"
     assert state(bridge) == before
+
+
+@pytest.mark.parametrize("target", [-1, 1])
+def test_skip_silent_render_option_is_off_for_the_dry_run_and_put_back(bridge, target):
+    bridge.run("project_info.RENDER_ADDTOPROJ = 3")
+    res = bridge("MeasureLoudness", target, -1, -1, -1)
+    assert res["ok"] is True, res
+    assert bridge.eval("calls[#calls].addtoproj") == 1
+    assert bridge.eval("project_info.RENDER_ADDTOPROJ") == 3
 
 
 def test_master_true_peak_follows_the_master_fader(bridge, before):

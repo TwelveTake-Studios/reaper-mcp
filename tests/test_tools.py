@@ -951,6 +951,42 @@ def test_the_single_plugin_tools_start_at_factory_settings(reaper, tool, name):
     assert reaper.last == ("TrackFX_AddByName", [0, name, False, -1, True])
 
 
+@pytest.mark.parametrize("tool, args", [(srv.add_eq, (0,)), (srv.add_compressor, (0,)), (srv.add_limiter, (0,)),
+                                        (srv.track_fx_add_by_name, (0, "ReaEQ")),
+                                        (srv.take_fx_add_by_name, (0, 0, 0, "ReaEQ"))])
+def test_the_add_tools_answer_with_the_plugins_fx_index(reaper, tool, args):
+    reaper.response = {"ok": True, "ret": 4}
+    out = run(tool(*args))
+    assert out["ok"] is True and out["fx_index"] == 4
+
+
+@pytest.mark.parametrize("tool, args", [(srv.add_eq, (0,)), (srv.track_fx_add_by_name, (0, "No Such Amp")),
+                                        (srv.take_fx_add_by_name, (0, 0, 0, "No Such Amp"))])
+def test_a_plugin_reaper_could_not_find_is_a_failure(reaper, tool, args):
+    reaper.response = {"ok": True, "ret": -1}
+    out = run(tool(*args))
+    assert out["ok"] is False and "fx_index" not in out
+    assert "list_installed_fx" in out["error"]
+
+
+def test_the_mastering_chain_lists_each_plugins_fx_index(monkeypatch):
+    indices = iter([0, 1, 2, 3])
+
+    async def fake(func, *args, timeout=None):
+        return {"ok": True, "ret": next(indices)}
+
+    monkeypatch.setattr(srv, "reaper_call", fake)
+    out = run(srv.add_mastering_chain())
+    assert out["fx_indices"] == [0, 1, 2, 3]
+    assert "-1 dB" in out["note"] and "-0.3" not in out["note"]
+
+
+def test_the_mastering_chain_stops_at_a_plugin_reaper_could_not_find(reaper):
+    reaper.response = {"ok": True, "ret": -1}
+    out = run(srv.add_mastering_chain())
+    assert out["ok"] is False and "ReaEQ" in out["error"]
+
+
 def test_create_bus_reports_a_failed_rename_instead_of_claiming_success(monkeypatch, batch_through):
     async def fake(func, *args):
         if func == "GetSetMediaTrackInfo_String":
@@ -1037,3 +1073,64 @@ def test_a_plugin_that_never_arrived_still_reports_the_timeout(monkeypatch):
     _slow_loader(monkeypatch, count_after=2)
     res = run(srv.take_fx_add_by_name(0, 0, 0, "Helix"))
     assert res["ok"] is False and "timed out" in res["error"]
+
+
+def _channel_track(monkeypatch, keeps=None):
+    state = {"I_NCHAN": 2}
+    calls = []
+
+    async def fake(func, *args, timeout=None):
+        calls.append((func, args))
+        if func == "SetMediaTrackInfo_Value":
+            state["I_NCHAN"] = keeps if keeps is not None else args[2]
+            return {"ok": True}
+        return {"ok": True, "ret": float(state["I_NCHAN"])}
+
+    monkeypatch.setattr(srv, "reaper_call", fake)
+    return calls
+
+
+def test_a_track_is_given_the_channels_asked_for(monkeypatch):
+    calls = _channel_track(monkeypatch)
+    assert run(srv.set_track_channels(3, 32)) == {"ok": True, "channels": 32}
+    assert calls[0] == ("SetMediaTrackInfo_Value", (3, "I_NCHAN", 32))
+
+
+@pytest.mark.parametrize("channels", [0, 1, 3, 31, -2])
+def test_an_odd_or_too_small_channel_count_is_refused_before_reaper(monkeypatch, channels):
+    calls = _channel_track(monkeypatch)
+    out = run(srv.set_track_channels(0, channels))
+    assert out["ok"] is False and "even number" in out["error"]
+    assert calls == []
+
+
+def test_a_channel_count_reaper_did_not_keep_is_reported(monkeypatch):
+    _channel_track(monkeypatch, keeps=128)
+    out = run(srv.set_track_channels(0, 256))
+    assert out == {"ok": False, "error": "REAPER kept the track at 128 channels instead of 256", "channels": 128}
+
+
+def test_reverse_reverb_sends_the_method_defaults(reaper):
+    run(srv.add_reverse_reverb(2, [19.0, 72.2]))
+    func, args = reaper.last
+    s = args[0]
+    assert func == "AddReverseReverb"
+    assert s["track_index"] == 2 and s["words"] == [19.0, 72.2]
+    assert (s["lead_in_s"], s["phrase_s"], s["length_s"], s["level_db"], s["center_db"]) == (3.4, 2.4, 5.0, -1.0, -12.0)
+    assert (s["highpass_hz"], s["lowpass_from_hz"], s["lowpass_to_hz"], s["room_size"]) == (220.0, 450.0, 14000.0, 98.0)
+    assert s["handoff"][0] == [-0.14, 0.0] and s["handoff"][-1] == [1.6, None]
+    assert s["audible_db"] == srv.MEASURE_AUDIBLE_DB and "folder" not in s
+    assert reaper.last_timeout == srv.RENDER_TIMEOUT
+
+
+def test_reverse_reverb_passes_settings_and_folder(reaper):
+    run(srv.add_reverse_reverb(0, [10.0], lead_in_s=2.0, handoff=[[0, -3], [1, None]], output_folder="D:/rr"))
+    s = reaper.last[1][0]
+    assert s["lead_in_s"] == 2.0 and s["handoff"] == [[0, -3], [1, None]] and s["folder"] == "D:/rr"
+
+
+@pytest.mark.parametrize("args, fragment", [((0, []), "at least one time"), ((-1, [3.0]), "track_index")])
+def test_reverse_reverb_refuses_before_reaching_reaper(reaper, args, fragment):
+    out = run(srv.add_reverse_reverb(*args))
+    assert out["ok"] is False and fragment in out["error"]
+    assert reaper.calls == []

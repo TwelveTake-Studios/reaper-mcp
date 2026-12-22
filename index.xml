@@ -19,24 +19,25 @@
         <link rel="website">https://twelvetake.com/tools/reaper-mcp/</link>
         <link rel="repository">https://github.com/TwelveTake-Studios/reaper-mcp</link>
       </metadata>
-      <version name="1.16.0" author="TwelveTake Studios" time="2026-12-20T12:26:30Z">
-        <changelog><![CDATA[This release needs the 1.16.0 bridge and an updated TwelveTake MCP Analyzer. After you update, run uvx twelvetake-reaper-mcp@1.16.0 --install-bridge, or twelvetake-reaper-mcp --install-bridge if you installed with pip; it installs both. If REAPER is running the 1.7.8 bridge or later, you do not have to do anything in REAPER. If you installed the bridge with ReaPack, synchronize your packages instead. Until the bridge is updated, every tool answers with what to do.
+      <version name="1.17.0" author="TwelveTake Studios" time="2026-12-22T01:49:41Z">
+        <changelog><![CDATA[This release needs the 1.17.0 bridge. After you update, run uvx twelvetake-reaper-mcp@1.17.0 --install-bridge, or twelvetake-reaper-mcp --install-bridge if you installed with pip. If REAPER is running the 1.7.8 bridge or later, you do not have to do anything in REAPER. If you installed the bridge with ReaPack, synchronize your packages instead. Until the bridge is updated, every tool answers with what to do.
 Added:
-- Tempo and time signature changes. add_tempo_marker, set_tempo_marker and delete_tempo_marker change the tempo, the time signature or both, at a bar or at a time, with a gradual ramp if asked. With ramp_to_bpm and ramp_to_bar, add_tempo_marker makes a whole gradual change in one step, such as speeding up from bar 5 to reach 160 BPM at bar 9. A tempo change moves the clips after it and can change their length and speed, as it does when you change the tempo by hand, so each answer lists every clip that moved or changed. With keep_audio_in_place, audio clips stay where they are while MIDI follows the new tempo.
-- Bars and seconds. convert_position converts between them through every tempo and time signature change. add_regions marks many sections in one step, by bars or by seconds.
-- Finding a song's sections. summarize_midi_by_bar goes through a track's MIDI bar by bar: the notes or drums played, the lowest and highest note, how hard they're played, and the bars where the pattern changes, which is where sections usually start.
-- Metronome and ripple editing. set_metronome turns the click on or off, and set_ripple_editing sets ripple editing to off, one track or all tracks. With nothing given, each reports the current setting.
-- Stems and section files. render_stems renders one WAV file per track with each track's own effects and fader, or through the master's processing as well. render_regions renders the master mix of each region to its own file, named after the region. Every file is checked for silence.
-- Song details in the files. set_render_metadata sets the title, artist, album, year, genre, track number, ISRC and comment that REAPER writes into the WAV, MP3 and FLAC files it renders, and turns on REAPER's "Embed metadata" option. get_render_metadata shows what is set.
-- Setups you reuse. save_fx_chain, load_fx_chain and list_fx_chains save and load FX chains with every plugin's settings. save_track_template, apply_track_template and list_track_templates do the same for tracks, folders included.
-- Measuring every track at once. measure_tracks measures many tracks in one pass instead of one at a time, with measure_loudness's figures for each, and measure_spectrum's when asked.
-- Tool groups. REAPER_MCP_TOOL_GROUPS chooses which groups of tools the assistant sees: tracks, mixing (FX, sends and presets), midi, editing (items, takes and selection), markers (markers, regions, tempo and the metronome), automation and delivery (rendering and measuring). The project, transport and undo tools are always on, and the default is every group. Some AI apps accept only a limited number of tools, and turning off the groups you don't use keeps REAPER MCP under that limit.
+- Reverse reverb in one step. add_reverse_reverb adds a swell of reversed reverb that rises into the first word of each vocal line you name and hands off to the voice. It opens from dark to bright as it comes, then falls away quickly after the word while its center drops, so the tail wraps around the voice instead of covering it. It finds where each word really starts from the audio, sets the swell just under the vocal, and uses only REAPER's own plugins. It is one undo step, and every setting can be changed.
+- High-pass and low-pass with ReaEQ. set_eq_band_type turns a ReaEQ band into a high pass, low pass, notch or any other ReaEQ type and switches it on or off, so a ReaEQ the assistant adds can cut lows and highs. get_eq_bands now says each band's type and whether it is on.
+- Channel count. set_track_channels sets how many channels a track carries, such as 32 for a drum plugin's separate outputs, so each drum can be routed to its own track. get_track reports it.
+- Folders. get_track and get_project_summary say which folder each track sits in and how deep.
 Changed:
-- Bars in markers and regions. add_marker and add_region take bar numbers as well as seconds. get_tempo gives each tempo marker's bar, and the new time signature where one changes, with the same field names the new tempo tools use.
+- Plugin positions. Adding a plugin answers with its position in the chain (fx_index), as the descriptions said it would.
+- Streaming ceiling. The mastering chain's note recommends a ceiling of about -1 dB for streaming, the level most streaming services ask for, instead of -0.3 dB.
+- ReaEQ bandwidth. set_eq_band describes its third setting as bandwidth in octaves, which is what ReaEQ uses, and says that 1.9 gives a high or low pass with no peak at its cutoff.
 Fixed:
-- Timeouts while importing plugins. When import_fx_from_project ran out of time loading several plugins, its answer named the wrong setting to raise. It now names REAPER_FX_LOAD_TIMEOUT.]]></changelog>
-        <source main="main">https://github.com/TwelveTake-Studios/reaper-mcp/raw/v1.16.0/reaper_mcp_bridge.lua</source>
-        <source type="effect" file="twelvetake_mcp_analyzer.jsfx">https://github.com/TwelveTake-Studios/reaper-mcp/raw/v1.16.0/twelvetake_mcp_analyzer.jsfx</source>
+- Measurements that came back stale. With REAPER's option to skip likely-silent files turned on, measuring a track with no items of its own, such as a drum plugin's separate outputs, could return the previous measurement or fail.
+- Plugins that were not found. Adding a plugin by a name REAPER does not know answered as if it had worked. It now says so and points to list_installed_fx.
+- MIDI sends. The sends REAPER 7.78 makes when it builds MIDI routing to a drum or sampler plugin showed as "mode 8". They now read as "pre-receive", and set_send can set that mode.
+- Switches and -inf. set_fx_param said a switch set to "On", or a level set to "-inf dB", had not matched when it had.
+- Near-silent tracks. A track carrying only faint noise, such as an amp sim's hiss, got full loudness figures. It now measures as silent, with its peak still shown.]]></changelog>
+        <source main="main">https://github.com/TwelveTake-Studios/reaper-mcp/raw/v1.17.0/reaper_mcp_bridge.lua</source>
+        <source type="effect" file="twelvetake_mcp_analyzer.jsfx">https://github.com/TwelveTake-Studios/reaper-mcp/raw/v1.17.0/twelvetake_mcp_analyzer.jsfx</source>
       </version>
     </reapack>
   </category>

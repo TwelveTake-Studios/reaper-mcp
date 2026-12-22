@@ -115,6 +115,23 @@ reaper = {
         if key == "IP_TRACKNUMBER" then return t == master and -1 or index_of(t) + 1 end
         return t.values[key] or 0
     end,
+    GetTrackDepth = function(t)
+        local depth = 0
+        for _, x in ipairs(tracks) do
+            if x == t then return depth end
+            depth = depth + (x.values.I_FOLDERDEPTH or 0)
+        end
+        return 0
+    end,
+    GetParentTrack = function(t)
+        local open = {}
+        for _, x in ipairs(tracks) do
+            if x == t then return open[#open] end
+            local d = x.values.I_FOLDERDEPTH or 0
+            if d == 1 then open[#open + 1] = x end
+            for _ = 1, d < 0 and -d or 0 do open[#open] = nil end
+        end
+    end,
     SetMediaTrackInfo_Value = function(t, key, value)
         log[#log + 1] = {"SetMediaTrackInfo_Value", t.name, key, value}
         t.values[key] = value
@@ -397,6 +414,36 @@ def test_the_project_summary_carries_hidden_in(bridge):
     summary = bridge("GetProjectSummary")
     assert summary["ok"] is True, summary
     assert [t.get("hidden_in") for t in summary["tracks"]] == [None, ["arrange"], None, None]
+
+
+# --- folders and channels on track reads ---
+
+NESTED = ("tracks[1].values.I_FOLDERDEPTH = 1; tracks[3].values.I_FOLDERDEPTH = 1; "
+          "tracks[4].values.I_FOLDERDEPTH = -2")
+
+
+def test_get_track_info_says_where_each_track_sits_in_its_folders(bridge):
+    bridge.lua.execute(NESTED)
+    infos = [bridge("GetTrackInfo", i)["info"] for i in range(4)]
+    assert [(i["folder_depth"], i["is_folder"], i.get("parent_index")) for i in infos] == [
+        (0, True, None), (1, False, 0), (1, True, 0), (2, False, 2)]
+
+
+def test_get_track_info_reports_the_channel_count(bridge):
+    bridge.lua.execute("tracks[2].values.I_NCHAN = 32")
+    assert bridge("GetTrackInfo", 1)["info"]["channels"] == 32
+
+
+def test_the_master_sits_in_no_folder(bridge):
+    info = bridge("GetTrackInfo", -1)["info"]
+    assert (info["folder_depth"], info["is_folder"], info.get("parent_index")) == (0, False, None)
+
+
+def test_the_project_summary_carries_folders_only_where_there_are_any(bridge):
+    bridge.lua.execute(NESTED)
+    tracks = bridge("GetProjectSummary")["tracks"]
+    assert [(t.get("folder_depth"), t.get("is_folder"), t.get("parent_index")) for t in tracks] == [
+        (None, True, None), (1, None, 0), (1, True, 0), (2, None, 2)]
 
 
 @pytest.mark.parametrize("flags, hidden_in", [(0, ["arrange"]), (1, None), (3, ["mixer"])])

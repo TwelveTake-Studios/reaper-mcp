@@ -527,7 +527,7 @@ def track_info_block(bridge_src):
 
 
 TRACK_INFO_STUB = """
-local values = {D_VOL = 0.5, D_PAN = -0.25, B_MUTE = 0, I_SOLO = 0}
+local values = {D_VOL = 0.5, D_PAN = -0.25, B_MUTE = 0, I_SOLO = 0, I_NCHAN = 2, I_FOLDERDEPTH = 0}
 local track = {}
 reaper = {
     GetTrack = function(_, i) if i == 0 then return track end return nil end,
@@ -541,6 +541,8 @@ reaper = {
     TrackFX_GetCount = function(_) return 0 end,
     TrackFX_GetFXName = function(_, _, _) return true, "" end,
     GetMediaTrackInfo_Value = function(_, key) return values[key] end,
+    GetTrackDepth = function(_) return 0 end,
+    GetParentTrack = function(_) return nil end,
 }
 """
 

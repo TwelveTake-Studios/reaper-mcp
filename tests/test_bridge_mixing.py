@@ -27,6 +27,12 @@ local function position(track)
     for i, t in ipairs(tracks) do if t == track then return i end end
 end
 
+function add_reaeq(t)
+    t.fx[#t.fx + 1] = {name = "ReaEQ", config = {
+        BANDTYPE0 = "0", BANDTYPE1 = "8", BANDTYPE2 = "8", BANDTYPE3 = "1", BANDTYPE4 = "4",
+        BANDENABLED0 = "1", BANDENABLED1 = "1", BANDENABLED2 = "1", BANDENABLED3 = "1", BANDENABLED4 = "0"}}
+end
+
 function add_track(name)
     local t = {name = name, I_NCHAN = 2, B_MAINSEND = 1, sends = {}, hardware = {}, fx = {}}
     tracks[#tracks + 1] = t
@@ -95,7 +101,11 @@ reaper = {
     end,
     TrackFX_AddByName = function(t, name) t.fx[#t.fx + 1] = {name = name, config = {}} return #t.fx - 1 end,
     TrackFX_SetPresetByIndex = function() return true end,
-    TrackFX_SetParam = function(t, fx, param, value) return true end,
+    TrackFX_SetParam = function(t, fx, param, value)
+        if t.fx[fx + 1] then t.fx[fx + 1].touched = param end
+        return true
+    end,
+    TrackFX_GetParam = function() return 0.25, 0, 1 end,
     TrackFX_GetCount = function(t) return #t.fx end,
     TrackFX_GetFXName = function(t, i)
         local fx = t.fx[i + 1]
@@ -106,14 +116,41 @@ reaper = {
     TrackFX_GetNamedConfigParm = function(t, i, key)
         local fx = t.fx[i + 1]
         if not fx or too_old then return false, "" end
+        if key:find("^BAND") then
+            if fx.config[key] == nil then return false, "" end
+            return true, fx.config[key]
+        end
         return true, fx.config[key] or "0"
     end,
     TrackFX_SetNamedConfigParm = function(t, i, key, value)
         local fx = t.fx[i + 1]
         if not fx or too_old then return false end
+        if key:find("^BAND") then
+            if not frozen_eq and fx.config[key] ~= nil then fx.config[key] = value end
+            return false
+        end
         fx.config[key] = value
         return true
     end,
+    TrackFX_GetNumParams = function(t, i)
+        local fx = t.fx[i + 1]
+        local n = 0
+        while fx and fx.config["BANDTYPE" .. n] do n = n + 1 end
+        return n * 3 + 4
+    end,
+    TrackFX_GetEQParam = function(t, i, param)
+        local fx = t.fx[i + 1]
+        local api = {[0] = 1, 4, 2, 5, 0, 2, 3, 6, 2, 2, 7}
+        local band = math.floor(param / 3)
+        local code = fx and tonumber(fx.config["BANDTYPE" .. band])
+        if not code then return true, -1, 0, 0, 0.5 end
+        local idx = 0
+        for b = 0, band - 1 do
+            if api[tonumber(fx.config["BANDTYPE" .. b])] == api[code] then idx = idx + 1 end
+        end
+        return true, api[code], idx, param % 3, 0.5
+    end,
+    TrackFX_GetFormattedParamValue = function() return true, "x" end,
     CountMediaItems = function() return #media end,
     GetMediaItem = function(_, i) return media[i + 1] end,
     CountTakes = function() return 1 end,
@@ -301,6 +338,102 @@ def test_oversampling_names_what_is_missing(rig):
     rig.g.reaper.TrackFX_AddByName(rig.g.tracks[1], "ReaLimit")
     rig.g.too_old = True
     assert "too old" in run(srv.track_fx_set_oversampling(0, 0, 1))["error"]
+
+
+# ReaEQ band types
+
+@pytest.fixture
+def eq_rig(rig):
+    rig.tracks("bass")
+    rig.g.add_reaeq(rig.g.tracks[1])
+    return rig
+
+
+def eq_config(rig):
+    return dict(rig.g.tracks[1].fx[1].config.items())
+
+
+def test_the_factory_high_pass_band_is_switched_on(eq_rig):
+    out = run(srv.set_eq_band_type(0, 0, 4, "High Pass"))
+    assert out == {"ok": True, "band": 4, "type": "High Pass", "enabled": True, "bandtype": 0, "bandidx": 0}
+    assert eq_config(eq_rig)["BANDENABLED4"] == "1"
+
+
+@pytest.mark.parametrize("name", ["Low Pass", "low pass", "low-pass", "LOW_PASS", "lowpass"])
+def test_a_band_is_retyped_by_its_name_however_it_is_written(eq_rig, name):
+    out = run(srv.set_eq_band_type(0, 0, 3, name))
+    assert out["ok"] is True and out["type"] == "Low Pass" and out["bandtype"] == 5
+    assert eq_config(eq_rig)["BANDTYPE3"] == "3"
+
+
+def test_a_band_change_is_written_so_reaper_records_it_for_undo(eq_rig):
+    run(srv.set_eq_band_type(0, 0, 3, "Low Pass"))
+    assert eq_rig.g.tracks[1].fx[1].touched == 9
+
+
+def test_a_band_can_be_switched_off(eq_rig):
+    out = run(srv.set_eq_band_type(0, 0, 1, "Notch", enabled=False))
+    assert out["enabled"] is False and out["type"] == "Notch"
+    assert eq_config(eq_rig)["BANDENABLED1"] == "0"
+
+
+def test_the_second_of_two_bands_reports_where_set_eq_band_reaches_it(eq_rig):
+    out = run(srv.set_eq_band_type(0, 0, 2, "Band"))
+    assert (out["bandtype"], out["bandidx"]) == (2, 1)
+
+
+def test_an_unknown_band_type_names_the_choices_and_changes_nothing(eq_rig):
+    before = eq_config(eq_rig)
+    out = run(srv.set_eq_band_type(0, 0, 0, "Tilt"))
+    assert out["ok"] is False and "High Pass" in out["error"] and "Parallel Band Pass" in out["error"]
+    assert eq_config(eq_rig) == before
+
+
+def test_a_band_past_the_last_is_refused(eq_rig):
+    out = run(srv.set_eq_band_type(0, 0, 9, "High Pass"))
+    assert out["ok"] is False and out["error"] == "This ReaEQ has 5 bands, so there is no band 9"
+
+
+def test_a_plugin_that_is_not_reaeq_is_refused(eq_rig):
+    eq_rig.g.reaper.TrackFX_AddByName(eq_rig.g.tracks[1], "ReaComp")
+    assert run(srv.set_eq_band_type(0, 1, 0, "High Pass"))["error"] == "FX 1 on track 0 is not a ReaEQ"
+    assert run(srv.set_eq_band_type(0, 5, 0, "High Pass"))["error"] == "No FX with index 5 on track 0"
+    assert run(srv.set_eq_band_type(7, 0, 0, "High Pass"))["error"] == "Track not found"
+
+
+def test_a_change_reaper_did_not_take_is_reported(eq_rig):
+    eq_rig.g.frozen_eq = True
+    out = run(srv.set_eq_band_type(0, 0, 4, "High Pass"))
+    assert out["ok"] is False and out["error"] == "REAPER did not take the change"
+    assert out["now"]["enabled"] is False
+
+
+def test_eq_bands_say_which_band_each_parameter_is_its_type_and_whether_it_is_on(eq_rig):
+    bands = run(srv.get_eq_bands(0, 0))["bands"]
+    freqs = [(b["band"], b["type"], b["enabled"]) for b in bands if b.get("paramtype") == 0 and "band" in b]
+    assert freqs == [(0, "Low Shelf", True), (1, "Band", True), (2, "Band", True),
+                     (3, "High Shelf", True), (4, "High Pass", False)]
+
+
+# Reverse reverb
+
+@pytest.mark.parametrize("kwargs, error", [
+    ({"lead_in_s": 5.0}, "lead_in_s must be shorter than length_s"),
+    ({"handoff": [[2.0, -6.0]]}, "handoff[1] falls outside the swell"),
+    ({"phrase_s": 0}, "phrase_s must be a positive number"),
+    ({"words": [-1.0]}, "words[1] must be a time in seconds, 0 or later"),
+])
+def test_reverse_reverb_settings_are_checked_before_anything_changes(rig, kwargs, error):
+    rig.tracks("vocal")
+    args = {"track_index": 0, "words": [10.0], **kwargs}
+    out = run(srv.add_reverse_reverb(**args))
+    assert out["ok"] is False and out["error"] == error
+    assert len(list(rig.g.tracks.values())) == 1
+
+
+def test_reverse_reverb_needs_the_vocal_track(rig):
+    out = run(srv.add_reverse_reverb(4, [10.0]))
+    assert out["ok"] is False and out["error"] == "Track not found at index 4"
 
 
 # Actions

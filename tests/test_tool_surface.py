@@ -12,9 +12,9 @@ import json
 
 import reaper_mcp_server as srv
 
-CEILING_BYTES = 131_850
+CEILING_BYTES = 137_500
 
-DESCRIPTION_CEILING_BYTES = 52_950
+DESCRIPTION_CEILING_BYTES = 56_300
 
 
 def tools_list_payload():

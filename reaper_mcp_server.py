@@ -11,7 +11,7 @@ Author: TwelveTake Studios LLC
 License: MIT
 """
 
-__version__ = "1.16.0"
+__version__ = "1.17.0"
 
 import os
 import asyncio
@@ -118,7 +118,7 @@ BRIDGE_DIR = Path(os.getenv("REAPER_BRIDGE_DIR") or default_bridge_dir())
 BRIDGE_DIR_PROBLEM = bridge_dir_problem(BRIDGE_DIR)
 
 def min_bridge_version(platform: str = sys.platform) -> str:
-    return "1.16.0"
+    return "1.17.0"
 
 
 MIN_BRIDGE_VERSION = min_bridge_version()
@@ -692,8 +692,10 @@ async def get_track(track_index: int) -> dict:
 
     Returns:
         Object with 'info': guid, name, volume, volume_db, pan, muted, soloed,
-        has_midi, has_audio, fx_names, role, and hidden_in (["arrange"], ["mixer"]
-        or both) only for a hidden track.
+        has_midi, has_audio, fx_names, role, channels, folder_depth (how many
+        folders it sits inside, 0 at the top), is_folder (it starts a folder),
+        parent_index (the folder track it sits directly in, only when it has one),
+        and hidden_in (["arrange"], ["mixer"] or both) only for a hidden track.
     """
     return await reaper_call("GetTrackInfo", track_index)
 
@@ -905,12 +907,25 @@ async def track_fx_add_by_name(track_index: int, fx_name: str, position: int = -
                   Default -1 adds at the end; 0 inserts at the beginning.
 
     Returns:
-        Info about the added FX including its index.
+        Object with fx_index, the new plugin's index in the chain; ok is false if no plugin has that name.
     """
     instantiate = -1 if position < 0 else (-1000 - position)
-    return await _load_fx(("TrackFX_GetCount", track_index),
-                          ("TrackFX_AddByName", track_index, fx_name, False, instantiate, True),
-                          None if position < 0 else position)
+    result = await _load_fx(("TrackFX_GetCount", track_index),
+                            ("TrackFX_AddByName", track_index, fx_name, False, instantiate, True),
+                            None if position < 0 else position)
+    return _with_fx_index(result, fx_name)
+
+
+def _with_fx_index(result: dict, fx_name: str) -> dict:
+    if not result.get("ok"):
+        return result
+    index = result.get("ret")
+    if not isinstance(index, (int, float)) or index < 0:
+        return {**result, "ok": False,
+                "error": f"No plugin named '{fx_name}' was found, so nothing was added. Use the name as REAPER's "
+                         "FX browser shows it, for example 'VST3: Amped - Roots (ML Sound Lab)'; "
+                         "list_installed_fx lists them."}
+    return {**result, "fx_index": int(index)}
 
 
 def _timed_out(result: dict) -> bool:
@@ -1286,13 +1301,14 @@ async def take_fx_add_by_name(
                  plugin name as it appears in REAPER's FX browser.
 
     Returns:
-        Object with 'ret' field containing the new FX index (or -1 if it could not be added).
+        Object with fx_index, the new plugin's index in the take's chain; ok is false if no plugin has that name.
     """
     err = _validate_indices(track_index=track_index, item_index=item_index, take_index=take_index)
     if err:
         return err
-    return await _load_fx(("TakeFX_GetCount", track_index, item_index, take_index),
-                          ("TakeFX_AddByName", track_index, item_index, take_index, fx_name, True), None)
+    result = await _load_fx(("TakeFX_GetCount", track_index, item_index, take_index),
+                            ("TakeFX_AddByName", track_index, item_index, take_index, fx_name, True), None)
+    return _with_fx_index(result, fx_name)
 
 
 @mcp.tool(annotations=ToolAnnotations(destructiveHint=True))
@@ -1921,13 +1937,13 @@ async def add_mastering_chain() -> dict:
     They start at factory settings, not the user's default presets, and change little until set.
 
     Returns:
-        Object with list of added FX indices.
+        Object with added_fx, and fx_indices: each plugin's index in the master's chain, in order.
     """
     results = []
     fx_chain = ["ReaEQ", "ReaComp", "ReaEQ", "ReaLimit"]
 
     for fx_name in fx_chain:
-        result = await reaper_call("TrackFX_AddByName", -1, fx_name, False, -1, True)
+        result = _with_fx_index(await reaper_call("TrackFX_AddByName", -1, fx_name, False, -1, True), fx_name)
         if not result.get("ok"):
             return result
         results.append(result)
@@ -1936,8 +1952,10 @@ async def add_mastering_chain() -> dict:
         "ok": True,
         "track": "master",
         "added_fx": results,
+        "fx_indices": [r["fx_index"] for r in results],
         "chain": fx_chain,
-        "note": "Adjust parameters as needed. ReaLimit ceiling should be set to -0.3dB for streaming. "
+        "note": "Adjust parameters as needed. For streaming, set ReaLimit's ceiling to about -1 dB so true peaks stay "
+                "at or under -1 dBTP, the level most streaming services ask for; measure_loudness reports true peak. "
                 "Without oversampling, true peaks can pass ReaLimit's ceiling by more than 1 dB; "
                 "track_fx_set_oversampling on ReaLimit brings them down."
     }
@@ -2036,7 +2054,7 @@ async def add_eq(track_index: int) -> dict:
     Returns:
         Object with fx_index.
     """
-    return await reaper_call("TrackFX_AddByName", track_index, "ReaEQ", False, -1, True)
+    return _with_fx_index(await reaper_call("TrackFX_AddByName", track_index, "ReaEQ", False, -1, True), "ReaEQ")
 
 
 @mcp.tool(annotations=ToolAnnotations(destructiveHint=False))
@@ -2047,7 +2065,7 @@ async def add_compressor(track_index: int) -> dict:
     Returns:
         Object with fx_index.
     """
-    return await reaper_call("TrackFX_AddByName", track_index, "ReaComp", False, -1, True)
+    return _with_fx_index(await reaper_call("TrackFX_AddByName", track_index, "ReaComp", False, -1, True), "ReaComp")
 
 
 @mcp.tool(annotations=ToolAnnotations(destructiveHint=False))
@@ -2058,7 +2076,7 @@ async def add_limiter(track_index: int) -> dict:
     Returns:
         Object with fx_index.
     """
-    return await reaper_call("TrackFX_AddByName", track_index, "ReaLimit", False, -1, True)
+    return _with_fx_index(await reaper_call("TrackFX_AddByName", track_index, "ReaLimit", False, -1, True), "ReaLimit")
 
 
 # --- MIDI OPERATIONS ---
@@ -3682,6 +3700,53 @@ def _measure_args(track_index, item_index, start_time, end_time):
     ]
 
 
+REVERSE_REVERB_HANDOFF = [[-0.14, 0.0], [0.0, -2.0], [0.12, -6.0], [0.35, -10.0], [0.9, -20.0], [1.3, -45.0],
+                          [1.6, None]]
+
+
+@mcp.tool(annotations=ToolAnnotations(destructiveHint=False))
+async def add_reverse_reverb(track_index: int, words: List[float], lead_in_s: float = 3.4, phrase_s: float = 2.4,
+                             length_s: float = 5.0, level_db: float = -1.0, center_db: float = -12.0,
+                             room_size: float = 98.0, dampening: float = 0.0, highpass_hz: float = 220.0,
+                             lowpass_from_hz: float = 450.0, lowpass_to_hz: float = 14000.0,
+                             lowpass_curve: float = 1.5, handoff: Optional[List[List[Optional[float]]]] = None,
+                             phrase_fade_s: float = 0.4, center_fall_s: float = 0.1, snap_s: float = 1.0,
+                             threshold_db: float = -40.0, min_silence_s: float = 0.05,
+                             output_folder: Optional[str] = None) -> dict:
+    """
+    Add a reverse reverb swell that rises into the first word of each listed vocal line and hands off to the
+    voice. words: about when each line starts singing, in seconds; each snaps to the real word start found in
+    the audio (within snap_s). The swell rises over lead_in_s, opening from lowpass_from_hz to lowpass_to_hz,
+    then falls away after the word along handoff ([seconds after the word, dB], null for silence) while its
+    center drops to center_db, so the tail wraps around the voice. Its level is set level_db under the vocal
+    just after the word. Adds an "RR Source" track (reversed phrases into ReaVerbate, not sent to the master;
+    keep it to rebuild) and a "Reverse Reverb" track with the swells; the reverb is rendered into
+    output_folder (default the project's media folder). Stock REAPER plugins only.
+
+    Returns:
+        words: [{asked, word_start}], track_index, source_track_index, file, level_db, and checks per word:
+        swell_under_voice_db, drop_after_word_db, silent_after.
+    """
+    err = _validate_indices(track_index=track_index)
+    if err:
+        return err
+    if not words:
+        return {"ok": False, "error": "words must list at least one time in seconds"}
+    settings = {
+        "track_index": track_index, "words": list(words), "lead_in_s": lead_in_s, "phrase_s": phrase_s,
+        "length_s": length_s, "level_db": level_db, "center_db": center_db, "room_size": room_size,
+        "dampening": dampening, "highpass_hz": highpass_hz, "lowpass_from_hz": lowpass_from_hz,
+        "lowpass_to_hz": lowpass_to_hz, "lowpass_curve": lowpass_curve,
+        "handoff": handoff if handoff is not None else REVERSE_REVERB_HANDOFF,
+        "phrase_fade_s": phrase_fade_s, "center_fall_s": center_fall_s, "snap_s": snap_s,
+        "threshold_db": threshold_db, "min_silence_s": min_silence_s, "audible_db": MEASURE_AUDIBLE_DB,
+        "source_name": "RR Source", "track_name": "Reverse Reverb",
+    }
+    if output_folder:
+        settings["folder"] = output_folder
+    return await reaper_call("AddReverseReverb", settings, timeout=RENDER_TIMEOUT)
+
+
 @mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))
 async def find_silence(
     track_index: int,
@@ -3732,8 +3797,8 @@ async def measure_loudness(
     Returns:
         integrated_lufs, short_term_max_lufs, momentary_max_lufs, loudness_range_lu,
         sample_peak_dbfs, true_peak_dbtp, samples_over_0dbfs, duration; audible_seconds, how
-        long the target plays above REAPER_MEASURE_AUDIBLE_DB; silent: true when nothing
-        reaches the output; a note when a figure is approximate or unavailable, or when the
+        long the target plays above REAPER_MEASURE_AUDIBLE_DB; silent: true when nothing at the
+        output rises above that level (sample_peak_dbfs still shows any noise); a note when a figure is approximate or unavailable, or when the
         target plays for under half the range; missing_files as in render_project.
     """
     return await reaper_call("MeasureLoudness", *_measure_args(track_index, item_index, start_time, end_time),
@@ -3796,7 +3861,7 @@ async def render_region(
 
 # --- MIXING AND EDITING ---
 
-SEND_MODES = ("post-fader", "pre-fx", "post-fx")
+SEND_MODES = ("post-fader", "pre-fx", "post-fx", "pre-receive")
 NORMALIZE_TARGETS = ("peak", "true_peak", "rms", "lufs_i", "lufs_m_max", "lufs_s_max")
 RIPPLE_MODES = ("none", "track", "all")
 FX_PARAMS_LIMIT = 100
@@ -3817,7 +3882,8 @@ async def get_track_sends(track_index: int) -> dict:
         sends: [{send_index, dest_track, dest_name, volume_db, pan, mute, mode, phase_inverted, mono,
         src_channels, dest_channels}]; receives: the same with receive_index, src_track, src_name;
         hardware_outputs: [{index, output_channels, volume_db, pan, mute, mode}]. mode is post-fader,
-        pre-fx or post-fx. Channel values are REAPER's, as set_send_source_channels takes them.
+        pre-fx, post-fx or pre-receive (REAPER 7.78+, used for MIDI to a drum or sampler plugin). Channel
+        values are REAPER's, as set_send_source_channels takes them; src_channels -1 is a send with no audio.
     """
     if track_index < -1:
         return {"ok": False, "error": f"track_index must be >= -1 (got {track_index})"}
@@ -3833,7 +3899,7 @@ async def set_send(track_index: int, send_index: int, volume_db: Optional[float]
 
     Args:
         pan: -1 (left) to 1 (right).
-        mode: post-fader, pre-fx or post-fx.
+        mode: post-fader, pre-fx, post-fx or pre-receive.
 
     Returns:
         The send as get_track_sends reports it.
@@ -4920,6 +4986,32 @@ async def set_track_phase(track_index: int, invert: bool) -> dict:
     return await reaper_call("SetMediaTrackInfo_Value", track_index, "B_PHASE", 1 if invert else 0)
 
 
+@mcp.tool(annotations=ToolAnnotations(destructiveHint=False, idempotentHint=True))
+async def set_track_channels(track_index: int, channels: int) -> dict:
+    """
+    Set how many channels a track carries, for example 32 for a drum plugin's separate outputs,
+    so its sends can pick them up. Use an even number, 2 or more; REAPER's default is 2.
+
+    Returns:
+        channels as REAPER now reports them.
+    """
+    err = _validate_indices(track_index=track_index)
+    if err:
+        return err
+    if channels < 2 or channels % 2:
+        return {"ok": False, "error": f"channels must be an even number, 2 or more (got {channels})"}
+    result = await reaper_call("SetMediaTrackInfo_Value", track_index, "I_NCHAN", channels)
+    if not result.get("ok"):
+        return result
+    now = await reaper_call("GetMediaTrackInfo_Value", track_index, "I_NCHAN")
+    if not now.get("ok"):
+        return now
+    got = int(now.get("ret", 0))
+    if got != channels:
+        return {"ok": False, "error": f"REAPER kept the track at {got} channels instead of {channels}", "channels": got}
+    return {"ok": True, "channels": got}
+
+
 @mcp.tool(annotations=ToolAnnotations(destructiveHint=False))
 async def set_track_width(track_index: int, width: float) -> dict:
     """
@@ -5231,6 +5323,22 @@ _EQ_BANDTYPE_NAMES = {
     4: "hishelf", 5: "lopass", 6: "bandpass", 7: "parallel bandpass",
 }
 _EQ_PARAMTYPE_NAMES = {0: "freq", 1: "gain", 2: "Q"}
+_REAEQ_BAND_TYPES = {
+    0: "Low Shelf", 1: "High Shelf", 2: "Band (alt 2)", 3: "Low Pass", 4: "High Pass", 5: "All Pass",
+    6: "Notch", 7: "Band Pass", 8: "Band", 9: "Band (alt)", 10: "Parallel Band Pass",
+}
+
+
+def _band_type_key(name: str) -> str:
+    return re.sub(r"[^a-z0-9]", "", name.lower())
+
+
+_REAEQ_BAND_CODES = {_band_type_key(name): code for code, name in _REAEQ_BAND_TYPES.items()}
+
+
+def _band_state(state: dict) -> dict:
+    return {"band": state.get("band"), "type": _REAEQ_BAND_TYPES.get(state.get("type"), "unknown"),
+            "enabled": state.get("enabled"), "bandtype": state.get("bandtype"), "bandidx": state.get("bandidx")}
 
 
 @mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))
@@ -5245,7 +5353,12 @@ async def get_eq_bands(track_index: int, fx_index: int) -> dict:
         Object with a 'bands' list. Each band has band_index, bandtype,
         bandtype_name, bandidx, paramtype, paramtype_name, normval, the
         REAPER-formatted value, and (for gain params) the computed gain_db.
+        A parameter of a ReaEQ band also has band (its position in ReaEQ, as
+        set_eq_band_type takes it), type (as ReaEQ names it) and enabled.
     """
+    states = await reaper_call("GetEQBandStates", track_index, fx_index)
+    by_address = {(b.get("bandtype"), b.get("bandidx")): b for b in states.get("bands") or []} \
+        if states.get("ok") else {}
     count_result = await reaper_call("TrackFX_GetNumParams", track_index, fx_index)
     num_params = count_result.get("ret", 0)
 
@@ -5267,6 +5380,9 @@ async def get_eq_bands(track_index: int, fx_index: int) -> dict:
             }
             if pt == 1 and normval is not None:
                 band_data["gain_db"] = round(_eq_norm_to_db(normval), 2)
+            state = by_address.get((bt, band_data["bandidx"])) if bt != -1 else None
+            if state:
+                band_data.update({k: v for k, v in _band_state(state).items() if k in ("band", "type", "enabled")})
             bands.append(band_data)
 
     for band in bands:
@@ -5284,15 +5400,17 @@ async def set_eq_band(track_index: int, fx_index: int, bandtype: int, bandidx: i
     Set a ReaEQ band parameter.
 
     Pass real values by default: frequency in Hz (paramtype 0), gain in dB
-    (paramtype 1), or Q (paramtype 2). Gain is converted to ReaEQ's normalized
-    curve internally; freq and Q are sent raw.
+    (paramtype 1), or bandwidth in octaves (paramtype 2, ReaEQ's BW, not Q:
+    larger is wider; a high or low pass is flat at about 1.9 and peaks at its cutoff below that). Gain is
+    converted to ReaEQ's normalized curve internally; freq and bandwidth are sent raw.
+    set_eq_band_type changes what type a band is.
 
     Args:
         fx_index: FX index (0-based) of ReaEQ.
         bandtype: -1=master gain, 0=hipass, 1=loshelf, 2=band, 3=notch,
                   4=hishelf, 5=lopass, 6=bandpass, 7=parallel bandpass.
         bandidx: Band index within that type (0=first). Ignored for master gain.
-        paramtype: 0=frequency (Hz), 1=gain (dB), 2=Q. Ignored for master gain.
+        paramtype: 0=frequency (Hz), 1=gain (dB), 2=bandwidth (octaves). Ignored for master gain.
         value: The value, in real units unless is_normalized=True.
         is_normalized: If True, value is a raw 0-1 normalized value written directly.
 
@@ -5316,7 +5434,7 @@ async def get_eq_band_enabled(track_index: int, fx_index: int, bandtype: int,
 
     Args:
         fx_index: FX index (0-based) of ReaEQ.
-        bandtype: Band type (0=hipass, 1=loshelf, 2=band, 3=notch, 4=hishelf, 5=lopass).
+        bandtype: Band type, numbered as set_eq_band takes it.
         bandidx: Band index within that type (0=first).
 
     Returns:
@@ -5333,12 +5451,45 @@ async def set_eq_band_enabled(track_index: int, fx_index: int, bandtype: int,
 
     Args:
         fx_index: FX index (0-based) of ReaEQ.
-        bandtype: Band type (0=hipass, 1=loshelf, 2=band, 3=notch, 4=hishelf, 5=lopass).
+        bandtype: Band type, numbered as set_eq_band takes it.
         bandidx: Band index within that type (0=first).
         enabled: True to enable, False to disable.
 
     """
     return await reaper_call("TrackFX_SetEQBandEnabled", track_index, fx_index, bandtype, bandidx, enabled)
+
+
+@mcp.tool(annotations=ToolAnnotations(destructiveHint=False, idempotentHint=True))
+async def set_eq_band_type(track_index: int, fx_index: int, band: int, band_type: str,
+                           enabled: bool = True) -> dict:
+    """
+    Change a ReaEQ band's type, for example to High Pass or Low Pass, and switch it on or off.
+    A factory ReaEQ has five bands: Low Shelf, Band, Band, High Shelf, and a High Pass that is off.
+
+    Args:
+        fx_index: FX index of ReaEQ.
+        band: The band's position in ReaEQ, as get_eq_bands lists it.
+        band_type: Low Shelf, High Shelf, Band, Band (alt), Band (alt 2), Low Pass, High Pass,
+                   All Pass, Notch, Band Pass or Parallel Band Pass.
+        enabled: Switch the band on (default) or off.
+
+    Returns:
+        The band's type and enabled state as REAPER now reports them, and the bandtype and
+        bandidx that set_eq_band and set_eq_band_enabled take to reach it.
+    """
+    err = _validate_indices(fx_index=fx_index, band=band)
+    if err:
+        return err
+    code = _REAEQ_BAND_CODES.get(_band_type_key(band_type))
+    if code is None:
+        return {"ok": False, "error": f"Unknown band type '{band_type}'. Use one of: "
+                                      + ", ".join(_REAEQ_BAND_TYPES.values())}
+    result = await reaper_call("SetEQBandType", track_index, fx_index, band, code, enabled)
+    if not result.get("ok"):
+        if isinstance(result.get("now"), dict):
+            return {**result, "now": _band_state(result["now"])}
+        return result
+    return {"ok": True, **_band_state(result)}
 
 
 @mcp.tool(annotations=ToolAnnotations(destructiveHint=False))
@@ -5406,6 +5557,8 @@ async def get_project_summary() -> dict:
             - solo: Boolean solo state
             - fx_count: Number of FX plugins
             - fx_names: List of FX plugin names
+            - folder_depth, parent_index: only for a track inside a folder, as in get_track
+            - is_folder: only for a track that starts a folder
             - hidden_in: only for a hidden track, as in get_track
         - master: Master track info {volume_db, fx_count, fx_names, hidden_in}
         - markers: List of {index, position, name}
@@ -5769,7 +5922,7 @@ TOOL_GROUPS = {
     ),
     "tracks": (
         "insert_track", "create_click_track", "delete_track", "set_track_name", "set_track_volume", "set_track_pan",
-        "set_track_mute", "set_track_solo", "move_tracks", "set_track_display", "set_track_phase", "set_track_width",
+        "set_track_mute", "set_track_solo", "move_tracks", "set_track_display", "set_track_phase", "set_track_width", "set_track_channels",
         "set_track_as_folder", "arm_track", "set_track_input", "set_track_monitor", "set_track_color",
         "get_track_peak", "get_track_peak_hold", "clear_all_peak_indicators", "get_track_master_send",
         "set_track_master_send", "select_track", "select_all_tracks", "unselect_all_tracks", "get_selected_tracks",
@@ -5784,9 +5937,10 @@ TOOL_GROUPS = {
         "take_fx_set_enabled", "take_fx_get_num_params", "take_fx_get_param_name", "take_fx_get_param",
         "take_fx_set_param", "create_send", "delete_send", "set_send_volume", "get_track_num_sends",
         "set_send_dest_channels", "set_send_source_channels", "setup_sidechain_send", "configure_reacomp_sidechain",
-        "setup_sidechain_compression", "add_mastering_chain", "add_parallel_compression", "create_bus", "add_eq",
+        "setup_sidechain_compression", "add_mastering_chain", "add_parallel_compression", "add_reverse_reverb",
+        "create_bus", "add_eq",
         "add_compressor", "add_limiter", "get_fx_presets", "get_fx_preset", "set_fx_preset", "save_fx_preset",
-        "get_eq_bands", "set_eq_band", "get_eq_band_enabled", "set_eq_band_enabled", "find_eq",
+        "get_eq_bands", "set_eq_band", "get_eq_band_enabled", "set_eq_band_enabled", "set_eq_band_type", "find_eq",
         "get_track_fx_chunk", "get_track_sends", "set_send", "get_fx_params", "set_fx_param", "list_installed_fx",
         "save_fx_chain", "load_fx_chain", "list_fx_chains",
     ),

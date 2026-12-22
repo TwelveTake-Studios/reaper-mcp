@@ -6,6 +6,7 @@ pytest.importorskip("lupa")
 
 PER_INSTANCE = r"""
 instance_peaks = {[0] = 0.5, [1] = 0.25, [2] = 0.125}
+instance_audible = {}
 reaper.ValidatePtr2 = function(_, p)
     for _, t in ipairs(tracks) do if t == p then return true end end
     return false
@@ -24,7 +25,7 @@ reaper.GetSetProjectInfo_String = function(proj, key, value, set)
                     gmem[base + 5] = p * 1.2; gmem[base + 6] = p * 1.2
                     gmem[base + 7] = 100; gmem[base + 8] = 100; gmem[base + 9] = 100
                     gmem[base + 12] = 0; gmem[base + 13] = 10; gmem[base + 14] = 48000; gmem[base + 15] = 4096
-                    gmem[base + 16] = 1536; gmem[base + 18] = 100; gmem[base + 19] = 90
+                    gmem[base + 16] = 1536; gmem[base + 18] = 100; gmem[base + 19] = instance_audible[inst] or 90
                     gmem[base + 21] = 0.1
                 end
             end
@@ -38,7 +39,7 @@ reaper.GetSetProjectInfo_String = function(proj, key, value, set)
                     .. ";LUFSMMAX:-10;LUFSSMAX:-11;LUFSI:" .. (t.name == "Bass" and "-20" or "-14") .. ";LRA:3"
             end
         end
-        calls[#calls + 1] = {action = value, selected_count = #parts}
+        calls[#calls + 1] = {action = value, selected_count = #parts, addtoproj = project_info.RENDER_ADDTOPROJ}
         return true, table.concat(parts, ";")
     end
     return original(proj, key, value, set)
@@ -65,6 +66,16 @@ def test_every_track_is_measured_from_one_render(mt):
     assert by_name["Bass"]["audible_seconds"] == 9.0
     assert by_name["Drums"]["true_peak_dbtp"] == pytest.approx(20 * __import__("math").log10(0.5 * 1.2), abs=0.01)
     assert "note" not in by_name["Bass"] or "differs" not in by_name["Bass"]["note"]
+
+
+def test_a_track_that_never_rises_above_the_audible_level_is_silent(mt):
+    mt.run("instance_audible[1] = 0")
+    by_name = {t["name"]: t for t in mt("MeasureTracks", {"audible_db": -60})["tracks"]}
+    bass = by_name["Bass"]
+    assert bass["silent"] is True and "audible_seconds" not in bass
+    assert "rises above -60" in bass["note"] and "REAPER_MEASURE_AUDIBLE_DB" in bass["note"]
+    assert bass["sample_peak_dbfs"] == pytest.approx(-12.04, abs=0.01)
+    assert "silent" not in by_name["Drums"]
 
 
 def test_helpers_are_removed_and_the_project_put_back(mt):
@@ -102,3 +113,11 @@ def test_playback_must_be_stopped(mt):
     mt.run("play_state = 1")
     res = mt("MeasureTracks", {})
     assert not res["ok"] and "Stop playback" in res["error"]
+
+
+def test_measure_tracks_turns_off_skip_silent_for_the_render_and_puts_it_back(mt):
+    mt.run("project_info.RENDER_ADDTOPROJ = 2")
+    res = mt("MeasureTracks", {"tracks": [0, 1]})
+    assert res["ok"], res
+    assert mt.eval("calls[#calls].addtoproj") == 0
+    assert mt.eval("project_info.RENDER_ADDTOPROJ") == 2

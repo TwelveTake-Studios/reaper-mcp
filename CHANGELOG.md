@@ -5,6 +5,49 @@ All notable changes to TwelveTake REAPER MCP are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.17.0] - 2026-12-22
+
+**This release needs the 1.17.0 bridge. After you update, run
+`uvx twelvetake-reaper-mcp@1.17.0 --install-bridge`, or `twelvetake-reaper-mcp --install-bridge` if you
+installed with pip.** If REAPER is running the 1.7.8 bridge or later, you do not have to do anything in
+REAPER. If you installed the bridge with ReaPack, synchronize your packages instead. Until the bridge is
+updated, every tool answers with what to do.
+
+### Added
+- **Reverse reverb in one step.** `add_reverse_reverb` adds a swell of reversed reverb that rises into
+  the first word of each vocal line you name and hands off to the voice. It opens from dark to bright as
+  it comes, then falls away quickly after the word while its center drops, so the tail wraps around the
+  voice instead of covering it. It finds where each word really starts from the audio, sets the swell
+  just under the vocal, and uses only REAPER's own plugins. It is one undo step, and every setting can
+  be changed.
+- **High-pass and low-pass with ReaEQ.** `set_eq_band_type` turns a ReaEQ band into a high pass, low
+  pass, notch or any other ReaEQ type and switches it on or off, so a ReaEQ the assistant adds can cut
+  lows and highs. `get_eq_bands` now says each band's type and whether it is on.
+- **Channel count.** `set_track_channels` sets how many channels a track carries, such as 32 for a drum
+  plugin's separate outputs, so each drum can be routed to its own track. `get_track` reports it.
+- **Folders.** `get_track` and `get_project_summary` say which folder each track sits in and how deep.
+
+### Changed
+- **Plugin positions.** Adding a plugin answers with its position in the chain (`fx_index`), as the
+  descriptions said it would.
+- **Streaming ceiling.** The mastering chain's note recommends a ceiling of about -1 dB for streaming, the
+  level most streaming services ask for, instead of -0.3 dB.
+- **ReaEQ bandwidth.** `set_eq_band` describes its third setting as bandwidth in octaves, which is what
+  ReaEQ uses, and says that 1.9 gives a high or low pass with no peak at its cutoff.
+
+### Fixed
+- **Measurements that came back stale.** With REAPER's option to skip likely-silent files turned on,
+  measuring a track with no items of its own, such as a drum plugin's separate outputs, could return the
+  previous measurement or fail.
+- **Plugins that were not found.** Adding a plugin by a name REAPER does not know answered as if it had
+  worked. It now says so and points to `list_installed_fx`.
+- **MIDI sends.** The sends REAPER 7.78 makes when it builds MIDI routing to a drum or sampler plugin
+  showed as "mode 8". They now read as "pre-receive", and `set_send` can set that mode.
+- **Switches and -inf.** `set_fx_param` said a switch set to "On", or a level set to "-inf dB", had not
+  matched when it had.
+- **Near-silent tracks.** A track carrying only faint noise, such as an amp sim's hiss, got full loudness
+  figures. It now measures as silent, with its peak still shown.
+
 ## [1.16.0] - 2026-12-20
 
 **This release needs the 1.16.0 bridge and an updated TwelveTake MCP Analyzer. After you update,
