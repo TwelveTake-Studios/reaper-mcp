@@ -713,7 +713,7 @@ async def get_master_track() -> dict:
 
 
 @mcp.tool(annotations=ToolAnnotations(destructiveHint=False))
-async def insert_track(index: int = None, name: str = None) -> dict:
+async def insert_track(index: Optional[int] = None, name: str = None) -> dict:
     """
     Insert a new track at the specified index.
 
@@ -3573,12 +3573,12 @@ async def open_project(path: str) -> dict:
 @mcp.tool(annotations=ToolAnnotations(destructiveHint=True))
 async def render_project(
     output_path: str,
-    start_time: float = None,
-    end_time: float = None,
+    start_time: Optional[float] = None,
+    end_time: Optional[float] = None,
     tail_seconds: float = 0,
     overwrite: bool = False,
     skip_postprocessing: bool = False,
-    delay_seconds: float = None,
+    delay_seconds: Optional[float] = None,
     sound_threshold_db: float = -60,
 ) -> dict:
     """
@@ -3781,9 +3781,9 @@ async def find_silence(
 @mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))
 async def measure_loudness(
     track_index: int = -1,
-    item_index: int = None,
-    start_time: float = None,
-    end_time: float = None,
+    item_index: Optional[int] = None,
+    start_time: Optional[float] = None,
+    end_time: Optional[float] = None,
 ) -> dict:
     """
     Measure loudness as REAPER's loudness window does: integrated LUFS, short-term and
@@ -3808,9 +3808,9 @@ async def measure_loudness(
 @mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))
 async def measure_spectrum(
     track_index: int = -1,
-    item_index: int = None,
-    start_time: float = None,
-    end_time: float = None,
+    item_index: Optional[int] = None,
+    start_time: Optional[float] = None,
+    end_time: Optional[float] = None,
 ) -> dict:
     """
     Measure tonal balance and stereo image: octave-band levels (31.5 Hz to 16 kHz),
@@ -3833,7 +3833,7 @@ async def render_region(
     tail_seconds: float = 0,
     overwrite: bool = False,
     skip_postprocessing: bool = False,
-    delay_seconds: float = None,
+    delay_seconds: Optional[float] = None,
     sound_threshold_db: float = -60,
 ) -> dict:
     """

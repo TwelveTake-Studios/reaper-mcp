@@ -10,6 +10,8 @@ it in the same commit and say why in the message. Do not raise it to make CI gre
 
 import json
 
+import pytest
+
 import reaper_mcp_server as srv
 
 CEILING_BYTES = 137_500
@@ -96,3 +98,21 @@ def test_every_tool_has_a_description():
     """A tool with no description is unusable by a model and free to fix."""
     missing = [t["name"] for t in tools_list_payload() if not t["description"].strip()]
     assert not missing, f"tools with no description: {missing}"
+
+
+@pytest.mark.parametrize(
+    ("tool", "required", "optional"),
+    [
+        ("insert_track", {}, ["index"]),
+        ("render_project", {"output_path": "mix.wav"}, ["start_time", "end_time", "delay_seconds"]),
+        ("measure_loudness", {}, ["item_index", "start_time", "end_time"]),
+        ("measure_spectrum", {}, ["item_index", "start_time", "end_time"]),
+        ("render_region", {"region_index": 0, "output_path": "mix.wav"}, ["delay_seconds"]),
+    ],
+)
+def test_optional_numbers_accept_an_explicit_null(tool, required, optional):
+    """The schema advertises "default": null for these, so a client may send null back."""
+    model = srv.mcp._tool_manager.get_tool(tool).fn_metadata.arg_model
+    for name in optional:
+        args = model.model_validate({**required, name: None})
+        assert getattr(args, name) is None
