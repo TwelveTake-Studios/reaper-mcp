@@ -81,6 +81,13 @@ The largest external contribution to this project, across three releases.
   `track_fx_copy_to_track`, which copies or moves an FX with its settings to another track and
   checks the FX and both tracks exist before it does. Shipped in **v1.12.0**.
 
+### Vishal Habib, [@vishalhabib99](https://github.com/vishalhabib99)
+
+- **[PR #31](https://github.com/TwelveTake-Studios/reaper-mcp/pull/31)** - found that eleven optional
+  number arguments, in `insert_track`, `render_project`, `render_region`, `measure_loudness` and
+  `measure_spectrum`, listed null as their default and then refused it, and made them accept it, with
+  tests. Shipped in **v1.17.1**.
+
 ---
 
 ## Work in forks that this project has benefited from

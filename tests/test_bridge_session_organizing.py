@@ -416,7 +416,7 @@ def test_the_project_summary_carries_hidden_in(bridge):
     assert [t.get("hidden_in") for t in summary["tracks"]] == [None, ["arrange"], None, None]
 
 
-# --- folders and channels on track reads ---
+# --- folders and channels ---
 
 NESTED = ("tracks[1].values.I_FOLDERDEPTH = 1; tracks[3].values.I_FOLDERDEPTH = 1; "
           "tracks[4].values.I_FOLDERDEPTH = -2")

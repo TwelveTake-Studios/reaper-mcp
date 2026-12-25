@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "twelvetake-reaper-mcp"
-version = "1.17.0"
+version = "1.17.1"
 description = "Model Context Protocol server that enables AI assistants to control REAPER for mixing, mastering, MIDI composition and music production."
 readme = "README.md"
 license = "MIT"
@@ -118,3 +118,7 @@ addopts = "-m \"not live\""
 markers = [
     "live: drives a running REAPER with reaper_mcp_bridge.lua loaded, in a new unsaved tab with no tracks (opt-in: pytest -m live)",
 ]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/test_bridge_measure_tracks.py" = ["F401", "F811"]
+"tests/test_bridge_timing_delivery.py" = ["F401", "F811"]

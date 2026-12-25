@@ -116,3 +116,20 @@ def test_optional_numbers_accept_an_explicit_null(tool, required, optional):
     for name in optional:
         args = model.model_validate({**required, name: None})
         assert getattr(args, name) is None
+
+
+def test_no_tool_advertises_a_null_default_it_refuses():
+    refused = []
+    for tool in tools_list_payload():
+        for name, prop in tool["inputSchema"].get("properties", {}).items():
+            if "default" in prop and prop["default"] is None:
+                types = [prop.get("type")] + [p.get("type") for p in prop.get("anyOf", [])]
+                if "null" not in types:
+                    refused.append(f"{tool['name']}.{name}")
+    assert not refused, f"null is the advertised default but is refused: {refused}"
+
+
+def test_a_track_name_that_looks_like_json_is_accepted():
+    meta = srv.mcp._tool_manager.get_tool("insert_track").fn_metadata
+    args = meta.arg_model.model_validate(meta.pre_parse_json({"name": "[1]"}))
+    assert args.name == "[1]"

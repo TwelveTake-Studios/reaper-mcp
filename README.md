@@ -17,7 +17,7 @@ Free and open source. Windows, macOS and Linux. Works with Claude Desktop, Claud
 desktop app, Codex, Gemini CLI, GitHub Copilot, Cursor and other AI apps that support MCP servers.
 [twelvetake.com/tools/reaper-mcp](https://twelvetake.com/tools/reaper-mcp/)
 
-**Version:** 1.17.0
+**Version:** 1.17.1
 
 ## What It Does
 
@@ -117,7 +117,7 @@ add the markers for you.
 
 ## Testing
 
-Every release is tested inside REAPER before it ships. Version 1.17.0 passed 491 checks in
+Every release is tested inside REAPER before it ships. Version 1.17.1 passed 496 checks in
 REAPER 7.86. Its loudness readings are checked against the reference recordings broadcasters use to
 test loudness meters, and they match within the published limits.
 

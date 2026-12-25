@@ -5,6 +5,20 @@ All notable changes to TwelveTake REAPER MCP are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.17.1] - 2026-12-25
+
+The bridge has not changed. If REAPER is running the 1.17.0 bridge, you do not have to update it.
+
+### Fixed
+- **Optional settings sent as null.** Eleven optional numbers, such as the start and end times in
+  `measure_loudness`, were listed with null as their default, but a call that sent null failed before
+  it reached REAPER. Null now works the same as leaving the setting out. The settings are in
+  `insert_track`, `render_project`, `render_region`, `measure_loudness` and `measure_spectrum`.
+  *(Contributed by Vishal Habib, [@vishalhabib99](https://github.com/vishalhabib99), in
+  [PR #31](https://github.com/TwelveTake-Studios/reaper-mcp/pull/31).)*
+- **Default track name.** `insert_track` listed null as the default for `name` and then refused it. The
+  default is now an empty name.
+
 ## [1.17.0] - 2026-12-22
 
 **This release needs the 1.17.0 bridge. After you update, run

@@ -1,6 +1,6 @@
 import pytest
 
-from test_bridge_measure import bridge  # noqa: F401
+from test_bridge_measure import bridge
 
 pytest.importorskip("lupa")
 
@@ -48,7 +48,7 @@ end
 
 
 @pytest.fixture
-def mt(bridge):  # noqa: F811
+def mt(bridge):
     bridge.run(PER_INSTANCE)
     return bridge
 

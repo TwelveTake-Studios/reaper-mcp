@@ -11,7 +11,7 @@ Author: TwelveTake Studios LLC
 License: MIT
 """
 
-__version__ = "1.17.0"
+__version__ = "1.17.1"
 
 import os
 import asyncio
@@ -713,7 +713,7 @@ async def get_master_track() -> dict:
 
 
 @mcp.tool(annotations=ToolAnnotations(destructiveHint=False))
-async def insert_track(index: Optional[int] = None, name: str = None) -> dict:
+async def insert_track(index: Optional[int] = None, name: str = "") -> dict:
     """
     Insert a new track at the specified index.
 
@@ -1012,7 +1012,7 @@ async def track_fx_copy_to_track(
 
 
 def _rpp_tokens(line: str) -> list:
-    """Split one .RPP line into tokens; REAPER quotes with ", ' or `."""
+    """Split one .RPP line into tokens; REAPER quotes with double quotes, single quotes or backticks."""
     tokens, i, n = [], 0, len(line)
     while i < n:
         if line[i].isspace():

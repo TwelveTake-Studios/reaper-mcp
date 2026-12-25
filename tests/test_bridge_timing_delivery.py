@@ -3,7 +3,7 @@ from pathlib import Path
 
 import pytest
 
-from test_bridge_session_organizing import bridge  # noqa: F401
+from test_bridge_session_organizing import bridge
 
 pytest.importorskip("lupa")
 
@@ -203,7 +203,7 @@ WAK 0 0
 
 
 @pytest.fixture
-def td(bridge, tmp_path):  # noqa: F811
+def td(bridge, tmp_path):
     def list_any(directory, index, dirs):
         if index < 0 or not os.path.isdir(directory):
             return None
