@@ -42,7 +42,7 @@ def test_version_tuple_orders_correctly():
 
 
 def test_version_tuple_tolerates_suffixes():
-    assert srv.version_tuple("1.6.1-dave") == (1, 6, 1)
+    assert srv.version_tuple("1.6.1-local") == (1, 6, 1)
     assert srv.version_tuple("") == (0,)
 
 
@@ -328,8 +328,8 @@ def test_startup_banner_names_the_bridge_version():
 
 
 @pytest.mark.parametrize("platform", ["win32", "darwin", "linux", "cygwin", "msys"])
-def test_every_platform_requires_the_1_17_0_bridge(platform):
-    assert srv.min_bridge_version(platform) == "1.17.0"
+def test_every_platform_requires_the_1_18_0_bridge(platform):
+    assert srv.min_bridge_version(platform) == "1.18.0"
 
 
 def test_the_stale_bridge_hint_names_this_server_version():

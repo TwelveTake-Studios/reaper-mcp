@@ -122,7 +122,9 @@ reaper.GetSetProjectInfo_String = function(_, key, value, set)
         return true, project.metadata[value] or ""
     end
     if key == "RENDER_TARGETS" then
-        return true, project.strings.RENDER_FILE .. "/" .. project.strings.RENDER_PATTERN .. ".wav"
+        local path = project.strings.RENDER_FILE .. "/" .. project.strings.RENDER_PATTERN
+        if (project.strings.RENDER_FORMAT2 or "") ~= "" then return true, path .. ".wav;" .. path .. ".mp3" end
+        return true, path .. ".wav"
     end
     if set then project.strings[key] = value end
     return true, project.strings[key] or ""
@@ -440,6 +442,18 @@ def test_repeated_region_names_get_their_numbers(td):
     res = td("RenderRegions", {"folder": folder, "regions": [1], "overwrite": True, "pattern": "$regionnumber-$region"})
     assert [Path(f["file"]).name for f in res["files"]] == ["1-Intro.wav"]
     assert not td("RenderRegions", {"folder": folder, "regions": [9]})["ok"]
+
+
+def test_a_second_render_format_is_set_aside_and_put_back(td):
+    td.lua.execute("""markers = {{num = 1, isrgn = true, pos = 0, rgnend = 10, name = "Intro"}}
+        reaper.CountProjectMarkers = function() return 1, 0, 1 end
+        project.strings.RENDER_FORMAT2 = "bDNwbUAB" """)
+    folder = str(td.tmp / "out").replace("\\", "/")
+    os.makedirs(folder, exist_ok=True)
+    res = td("RenderRegions", {"folder": folder})
+    assert res["ok"], res
+    assert [Path(f["file"]).name for f in res["files"]] == ["Intro.wav"]
+    assert ev(td, "project.strings.RENDER_FORMAT2") == "bDNwbUAB"
 
 
 def test_a_ramp_toward_a_tempo_change_is_set(td):

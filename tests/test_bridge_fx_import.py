@@ -129,6 +129,29 @@ def test_master_track(lua_send):
     assert lua_send.fx(-1) == ["VST: Loki Bass (Solemn Tones)"]
 
 
+OVERSAMPLING_STUB = """
+levels, takes_oversampling = {}, true
+reaper.TrackFX_GetNamedConfigParm = function(t, i) return levels[i] ~= nil, levels[i] or "" end
+reaper.TrackFX_SetNamedConfigParm = function(t, i, key, value)
+    if takes_oversampling then levels[i] = value end
+    return takes_oversampling
+end
+"""
+
+
+def test_a_plugin_arrives_with_its_oversampling(lua_send):
+    lua_send.lua.execute(OVERSAMPLING_STUB)
+    out = lua_send("InsertFXFromChunk", -1, -1, BLOCK, 2)
+    assert out["ok"] is True and out["oversampling"] == 2 and "note" not in out
+    assert "oversampling" not in lua_send("InsertFXFromChunk", -1, -1, BLOCK, 0)
+
+
+def test_oversampling_reaper_did_not_take_is_said(lua_send):
+    lua_send.lua.execute(OVERSAMPLING_STUB + "takes_oversampling = false")
+    out = lua_send("InsertFXFromChunk", 1, -1, BLOCK, 2)
+    assert out["ok"] is True and out["oversampling"] == 0 and "level 2" in out["note"]
+
+
 def test_missing_track_and_bad_block_change_nothing(lua_send):
     assert lua_send("InsertFXFromChunk", 7, -1, BLOCK) == {"ok": False, "error": "Track not found",
                                                            "id": "x"}

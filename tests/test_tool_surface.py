@@ -14,9 +14,9 @@ import pytest
 
 import reaper_mcp_server as srv
 
-CEILING_BYTES = 137_500
+CEILING_BYTES = 143_000
 
-DESCRIPTION_CEILING_BYTES = 56_300
+DESCRIPTION_CEILING_BYTES = 58_100
 
 
 def tools_list_payload():

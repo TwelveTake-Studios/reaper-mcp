@@ -401,6 +401,32 @@ def test_track_loudness_uses_a_helper_that_is_removed(bridge, before):
     assert state(bridge) == before
 
 
+def test_a_sidechain_feed_is_left_out_of_a_tracks_loudness(bridge, before):
+    bridge.run("tracks[2].I_NCHAN = 4; master.I_NCHAN = 2")
+    res = bridge("MeasureLoudness", 1, -1, -1, -1)
+    assert res["ok"] is True, res
+    assert last_call(bridge)["selected"] == ["__twelvetake_measure__", "Bass"]
+    assert res["integrated_lufs"] == -99
+    assert res["true_peak_dbtp"] == pytest.approx(20 * math.log10(0.6), abs=0.01)
+    assert state(bridge) == before
+
+
+def test_a_sidechain_feed_is_left_out_without_the_analyzer_too(bridge, before):
+    bridge.run("tracks[2].I_NCHAN = 4; master.I_NCHAN = 2; analyzer_installed = false")
+    res = bridge("MeasureLoudness", 1, -1, -1, -1)
+    assert res["ok"] is True, res
+    assert res["integrated_lufs"] == -99
+    assert "true_peak_dbtp" not in res and "--install-bridge" in res["note"]
+    assert state(bridge) == before
+
+
+def test_a_surround_project_keeps_every_channel_in_the_loudness(bridge, before):
+    bridge.run("tracks[2].I_NCHAN = 6; master.I_NCHAN = 6")
+    res = bridge("MeasureLoudness", 1, -1, -1, -1)
+    assert res["integrated_lufs"] == -14.13
+    assert state(bridge) == before
+
+
 def test_track_range_sets_and_restores_the_time_selection(bridge, before):
     res = bridge("MeasureLoudness", 0, -1, 2.0, 8.5)
     assert res["ok"] is True

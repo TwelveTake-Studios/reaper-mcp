@@ -5,6 +5,62 @@ All notable changes to TwelveTake REAPER MCP are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.18.0] - 2026-12-30
+
+**This release needs the 1.18.0 bridge. After you update, run
+`uvx twelvetake-reaper-mcp@1.18.0 --install-bridge`, or `twelvetake-reaper-mcp --install-bridge` if you
+installed with pip.** If REAPER is running the 1.7.8 bridge or later, you do not have to do anything in
+REAPER. If you installed the bridge with ReaPack, synchronize your packages instead. Until the bridge is
+updated, every tool answers with what to do.
+
+### Added
+- **Every open project, not only the one in front.** `list_open_projects` lists the projects in REAPER's
+  tabs, and `switch_project` brings one to the front by name. From then on edits stay with that song: if
+  you bring another tab to the front, the next edit is refused instead of changing the wrong song.
+- **Like levels across an album.** `measure_projects` measures the master mix of every open song the same
+  way and shows how far apart they are. `match_projects` works out the master fader change that brings them
+  to like levels, by their loudest passages or by the whole song, without passing the true peak limit you
+  set. It changes nothing until you ask it to.
+- **Drum plugin outputs on their own tracks.** `split_instrument_outputs` puts a multi-output instrument's
+  outputs, such as kick, snare and toms, on their own tracks in a bus folder, reports each output's level
+  and leaves out the silent ones.
+- **Album sets.** `save_project_set` saves the list of open projects to one file, and `open_project_set`
+  opens them all again, each in its own tab.
+- **MP3 files.** `render_project` and `render_region` make an MP3 when the file name ends in `.mp3`, at 320 kbps
+  unless you choose another rate (`REAPER_MP3_KBPS`). A project already set to render MP3 keeps its own MP3
+  settings.
+- **Plugins offline.** `track_fx_set_offline` takes a plugin offline and brings it back. Offline it keeps its
+  settings and gives back its memory, which matters with several drum samplers or many songs open.
+
+### Changed
+- **Reverse reverb.** `add_reverse_reverb` now ends each swell exactly where the singing starts, then fades it
+  under the voice. Before, the swell peaked 0.8 seconds early. It works from the track's finished sound, so amp
+  sims, tuning and other plugins are heard in the swell, and it fits itself to the song: a swell lasts one bar
+  at the song's tempo, and each sits the same distance under its own line. A faint pickup before the first word
+  no longer catches the swell. It also works on other parts, such as a guitar coming in.
+
+### Fixed
+- **Switched-off FX chains.** When a track's whole FX chain was switched off, its plugins were still listed
+  as on. `track_fx_get_list` and `get_project_summary` now say so (`chain_bypassed`), and
+  `track_fx_set_enabled` with `fx_index` -1 switches the chain on or off.
+- **Removing a large plugin.** Removing a plugin that takes more than five seconds to unload, such as a
+  drum sampler, reported a timeout although REAPER had removed it. Removing a plugin or a track, undo and
+  redo now wait as long as adding a plugin does (`REAPER_FX_LOAD_TIMEOUT`).
+- **ReaEQ master gain.** `set_eq_band` with `bandtype` -1 set the wrong level: 0 dB came out as -11.1 dB. The
+  gain you ask for is now the gain ReaEQ shows, and `get_eq_bands` reports it as `gain_db`.
+- **Loudness of a track with a sidechain.** `measure_loudness` and `measure_tracks` counted the signal that
+  feeds a compressor's sidechain as part of the track, so a bass ducked by the kick measured much louder than
+  it plays. They now measure the channels you hear.
+- **Stems from a project with two render formats.** A project set to write a second file, such as an MP3
+  beside the WAV, made `render_stems`, `render_regions` and `add_reverse_reverb` fail. They now write their
+  WAV files and leave the project's formats as they were. `render_project` now writes only the file you name.
+- **Oversampling lost on import.** `import_fx_from_project` brought a plugin over with its oversampling switched
+  off, so a limiter could let true peaks past its ceiling. The setting now comes with the plugin.
+- **REAPER busy saving.** While REAPER saved a large project, a tool could fail and say the bridge was not
+  running. Tools now wait for REAPER to finish (`REAPER_BUSY_TIMEOUT`), and say it is busy if it takes longer.
+- **Measuring the master with tracks.** `measure_tracks` refused -1, the master. It now measures the master
+  beside the tracks you list.
+
 ## [1.17.1] - 2026-12-25
 
 The bridge has not changed. If REAPER is running the 1.17.0 bridge, you do not have to update it.

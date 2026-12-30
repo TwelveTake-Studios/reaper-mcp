@@ -8,6 +8,7 @@ its own deadline, and the rest of the surface keeps the fast one.
 """
 import asyncio
 import json
+import os
 import sys
 import time
 
@@ -131,6 +132,75 @@ def test_a_render_or_measurement_timeout_names_the_render_setting(unanswered_bri
     assert "REAPER_FILE_TIMEOUT" not in result["hint"]
 
 
+def alive(folder, age):
+    mark = folder / srv.ALIVE_FILE
+    mark.write_text("1.18.0")
+    os.utime(mark, (time.time() - age,) * 2)
+
+
+def test_a_busy_reaper_is_waited_for(unanswered_bridge_dir, monkeypatch):
+    monkeypatch.setattr(srv, "BUSY_TIMEOUT", 5.0)
+    alive(unanswered_bridge_dir, 2)
+
+    async def answered_late():
+        call = asyncio.create_task(srv.reaper_call_file("CountTracks", [0]))
+        await asyncio.sleep(0.2)
+        assert not call.done()
+        request = next(unanswered_bridge_dir.glob("request_*.json"))
+        asked = json.loads(request.read_text(encoding="utf-8"))
+        number = request.stem.split("_")[1]
+        (unanswered_bridge_dir / f"response_{number}.json").write_text(json.dumps({"ok": True, "ret": 7, "id": asked["id"]}))
+        return await call
+
+    assert run(answered_late())["ret"] == 7
+
+
+def answer_waiting_request(folder, ret):
+    request = next(folder.glob("request_*.json"))
+    asked = json.loads(request.read_text(encoding="utf-8"))
+    number = request.stem.split("_")[1]
+    (folder / f"response_{number}.json").write_text(json.dumps({"ok": True, "ret": ret, "id": asked["id"]}))
+
+
+@pytest.mark.parametrize("answer_after", [0.0, 0.1], ids=["with the sign", "just after the sign"])
+def test_the_answer_is_taken_when_reaper_frees_up(unanswered_bridge_dir, monkeypatch, answer_after):
+    monkeypatch.setattr(srv, "BUSY_TIMEOUT", 5.0)
+    monkeypatch.setattr(srv, "FILE_TIMEOUT", 0.3)
+    alive(unanswered_bridge_dir, 2)
+
+    async def frees_up():
+        call = asyncio.create_task(srv.reaper_call_file("CountTracks", [0]))
+        await asyncio.sleep(0.5)
+        if not answer_after:
+            answer_waiting_request(unanswered_bridge_dir, 7)
+        alive(unanswered_bridge_dir, -30)
+        if answer_after:
+            await asyncio.sleep(answer_after)
+            answer_waiting_request(unanswered_bridge_dir, 7)
+        return await call
+
+    assert run(frees_up()).get("ret") == 7
+
+
+def test_a_reaper_that_stays_busy_is_not_reported_as_a_missing_bridge(unanswered_bridge_dir, monkeypatch):
+    monkeypatch.setattr(srv, "BUSY_TIMEOUT", 0.1)
+    alive(unanswered_bridge_dir, 2)
+    result = run(srv.reaper_call_file("CountTracks", [0]))
+    assert result["ok"] is False and result["busy"] is True
+    assert "running but has not answered" in result["error"]
+    assert "install-bridge" not in result["hint"]
+
+
+@pytest.mark.parametrize("age", [500, -30], ids=["left by a crash", "refreshed since the call"])
+def test_other_silences_keep_the_ordinary_timeout(unanswered_bridge_dir, monkeypatch, age):
+    monkeypatch.setattr(srv, "BUSY_TIMEOUT", 5.0)
+    alive(unanswered_bridge_dir, age)
+    started = time.time()
+    result = run(srv.reaper_call_file("CountTracks", [0]))
+    assert "timed out" in result["error"] and "busy" not in result
+    assert time.time() - started < 2
+
+
 def test_an_ordinary_timeout_names_the_file_setting(unanswered_bridge_dir):
     result = run(srv.get_track_count())
     assert result["ok"] is False
@@ -206,3 +276,12 @@ def test_a_timeout_over_several_plugin_loads_names_the_plugin_setting(monkeypatc
     assert srv.timeout_setting(60.0)[0] == "REAPER_FX_LOAD_TIMEOUT"
     assert srv.timeout_setting(1800.0)[0] == "REAPER_RENDER_TIMEOUT"
     assert srv.timeout_setting(None)[0] == "REAPER_FILE_TIMEOUT"
+
+
+@pytest.mark.parametrize("call", [
+    lambda: srv.track_fx_delete(0, 1), lambda: srv.take_fx_delete(0, 0, 0, 0), lambda: srv.delete_track(3),
+    lambda: srv.undo(), lambda: srv.redo(),
+], ids=["track_fx_delete", "take_fx_delete", "delete_track", "undo", "redo"])
+def test_removing_a_plugin_waits_as_long_as_loading_one(reaper, call):
+    asyncio.run(call())
+    assert reaper.last_timeout == max(srv.FILE_TIMEOUT, srv.FX_LOAD_TIMEOUT)

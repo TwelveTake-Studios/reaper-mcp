@@ -92,7 +92,7 @@ def stub_render_reaper(targets_lua=None, action_lua=""):
     targets_expr = targets_lua if targets_lua is not None else "derived_targets()"
     return f"""
 string_settings = {{
-    RENDER_FILE = "D:/UserRenders", RENDER_PATTERN = "$project", RENDER_FORMAT = "OGGV",
+    RENDER_FILE = "D:/UserRenders", RENDER_PATTERN = "$project", RENDER_FORMAT = "OGGV", RENDER_FORMAT2 = "",
 }}
 numeric_settings = {{
     RENDER_SETTINGS = 3, RENDER_BOUNDSFLAG = 2, RENDER_STARTPOS = 10.5, RENDER_ENDPOS = 99.25,
@@ -106,7 +106,8 @@ function all_settings()
 end
 local function derived_targets()
     -- What REAPER does: compute the target from the CURRENT file/pattern/format.
-    local ext = string_settings.RENDER_FORMAT == "evaw" and ".wav" or ".ogg"
+    local ext = string_settings.RENDER_FORMAT == "evaw" and ".wav" or string_settings.RENDER_FORMAT:find("^bDNwb") and ".mp3" or ".ogg"
+    if string_settings.RENDER_FORMAT2 ~= "" then ext = ext .. ";" .. string_settings.RENDER_FILE .. "/" .. string_settings.RENDER_PATTERN .. ".mp3" end
     return string_settings.RENDER_FILE .. "/" .. string_settings.RENDER_PATTERN .. ext
 end
 initial = all_settings()
@@ -683,6 +684,34 @@ def test_render_format_forced_only_for_wav(render_call, lua_tmp):
     assert out["during_render"]["RENDER_FORMAT"] == "OGGV"  # untouched
 
 
+OUR_MP3 = "bDNwbOURS"
+
+
+@pytest.mark.parametrize("first, second, used", [
+    ("OGGV", "", OUR_MP3),
+    ("evaw", "bDNwbTHEIRS", "bDNwbTHEIRS"),
+    ("bDNwbTHEIRS", "evaw", "bDNwbTHEIRS"),
+])
+def test_an_mp3_path_makes_an_mp3_and_puts_the_projects_formats_back(render_call, lua_tmp, first, second, used):
+    mp3 = (lua_tmp / "mix.mp3").as_posix()
+    setup = stub_render_reaper(action_lua=make_file_action(mp3))
+    setup += f'\nstring_settings.RENDER_FORMAT = "{first}"\nstring_settings.RENDER_FORMAT2 = "{second}"\n'
+    out = render_call(setup, f'RenderProject("{mp3}", -1, -1, 0, nil, false, nil, "{OUR_MP3}")')
+    assert out["response"]["ok"] is True, out["response"]
+    assert out["during_render"]["RENDER_FORMAT"] == used
+    assert out["during_render"]["RENDER_FORMAT2"] == ""
+    assert (out["settings"]["RENDER_FORMAT"], out["settings"]["RENDER_FORMAT2"]) == (first, second)
+
+
+def test_a_wav_path_writes_only_the_wav_in_a_project_with_two_formats(render_call, lua_tmp):
+    wav = (lua_tmp / "mix.wav").as_posix()
+    setup = stub_render_reaper(action_lua=make_file_action(wav)) + '\nstring_settings.RENDER_FORMAT2 = "bDNwbTHEIRS"\n'
+    out = render_call(setup, f'RenderProject("{wav}", -1, -1, 0, nil)')
+    assert out["response"]["ok"] is True, out["response"]
+    assert out["during_render"]["RENDER_FORMAT2"] == ""
+    assert out["settings"]["RENDER_FORMAT2"] == "bDNwbTHEIRS"
+
+
 def test_render_checks_every_target_reaper_computed(render_call, lua_tmp):
     """RENDER_TARGETS can list several files (stems); all must exist for success."""
     a = lua_tmp / "a.wav"
@@ -787,7 +816,7 @@ if response.ret ~= nil then out.ret = response.ret end
 if captured then
     out.n = captured.n
     out.a1, out.a2, out.a3, out.a4, out.a5 = captured[1], captured[2], captured[3], captured[4], captured[5]
-    out.a6, out.a7 = captured[6], captured[7]
+    out.a6, out.a7, out.a8 = captured[6], captured[7], captured[8]
 end
 return encode_json(out)
 """
@@ -798,11 +827,12 @@ return encode_json(out)
 def test_dispatch_positional_order_is_the_wire_contract(dispatch_render):
     """path, start, end, tail, overwrite — in that order, matching what
     test_tools.py pins on the Python side."""
-    out = dispatch_render('{"func":"RenderProject","args":["D:/out/mix.wav",2,5,1,true,true,-45.5]}')
+    out = dispatch_render('{"func":"RenderProject","args":["D:/out/mix.wav",2,5,1,true,true,-45.5,"bDNwbQ=="]}')
     assert out["ok"] is True and out["ret"] is True
     assert (out["a1"], out["a2"], out["a3"], out["a4"], out["a5"], out["a6"], out["a7"]) == \
         ("D:/out/mix.wav", 2, 5, 1, True, True, -45.5)
-    assert out["n"] == 7
+    assert out["a8"] == "bDNwbQ=="
+    assert out["n"] == 8
 
 
 def test_dispatch_json_false_reaches_the_handler_as_false(dispatch_render):
@@ -811,7 +841,7 @@ def test_dispatch_json_false_reaches_the_handler_as_false(dispatch_render):
     out = dispatch_render('{"func":"RenderProject","args":["D:/out/mix.wav",-1,-1,0,false,false]}')
     assert out["a5"] is False
     assert out["a6"] is False
-    assert out["n"] == 7
+    assert out["n"] == 8
 
 
 def test_dispatch_missing_args_get_the_documented_defaults(dispatch_render):
@@ -819,8 +849,8 @@ def test_dispatch_missing_args_get_the_documented_defaults(dispatch_render):
     assert (out["a2"], out["a3"], out["a4"]) == (-1, -1, 0)
     assert "a5" not in out
     assert out["a6"] is False
-    assert "a7" not in out
-    assert out["n"] == 7
+    assert "a7" not in out and "a8" not in out
+    assert out["n"] == 8
 
 
 def test_dispatch_numeric_strings_are_coerced(dispatch_render):

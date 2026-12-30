@@ -219,6 +219,7 @@ reaper = {{
     end,
     TrackFX_GetEnabled = function(t, i) return t[i + 1].enabled end,
     TrackFX_GetOffline = function(t, i) return t[i + 1].offline end,
+    GetMediaTrackInfo_Value = function(t, key) return key == "I_FXEN" and (t.chain or 1) or 0 end,
     TrackFX_GetNamedConfigParm = function(t, i, key)
         if key ~= "instance_oversample_shift" then return false, "" end
         return true, t[i + 1].oversampling or "0"
@@ -268,6 +269,12 @@ def test_offline_is_reported_separately_from_bypass(fx_list):
     chain = '{ {name="Massive", enabled=true, offline=true} }'
     out = fx_list(stub_reaper(chain))
     assert out["fx"][0] == {"index": 0, "name": "Massive", "enabled": True, "offline": True}
+
+
+def test_a_switched_off_chain_is_reported_while_its_plugins_still_read_as_on(fx_list):
+    off = fx_list(stub_reaper('{ chain = 0, {name="EZdrummer", enabled=true, offline=false} }'))
+    assert off["chain_bypassed"] is True and off["fx"][0]["enabled"] is True
+    assert "chain_bypassed" not in fx_list(stub_reaper(TWO_FX))
 
 
 def test_empty_chain_reports_zero_fx(fx_list):

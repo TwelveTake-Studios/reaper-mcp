@@ -289,6 +289,8 @@ def test_track_fx_copy_to_track_rejects_bad_args(monkeypatch, kwargs):
     assert calls == []
 
 
+MP3 = srv.mp3_render_format(srv.MP3_KBPS)
+
 RPP = """<REAPER_PROJECT 0.1 "7.0/linux-x86_64" 1700000000
   <MASTERFXLIST
     SHOW 0
@@ -316,6 +318,7 @@ RPP = """<REAPER_PROJECT 0.1 "7.0/linux-x86_64" 1700000000
         PT 0 0.5 0
       >
       WAK 0 0
+      NEXT_FX_OVERSAMPLE 2
       BYPASS 1 0 0
       <LV2 "LV2: GxAmplifier-X (Guitarix team)" urn:gx 0 ""
         P gain 0.5
@@ -394,8 +397,8 @@ def test_import_fx_from_project_whole_chain_is_one_batch(reaper, batch_through, 
     monkeypatch.setattr(srv, "reaper_batch", batch_through(reaper))
     out = run(srv.import_fx_from_project(str(f), 0, -1, 3))
     blocks = [fx["block"] for fx in srv.parse_rpp_fx(RPP)[1]["fx"]]
-    assert reaper.calls == [("InsertFXFromChunk", [3, -1, blocks[0]]),
-                            ("InsertFXFromChunk", [3, -1, blocks[1]])]
+    assert reaper.calls == [("InsertFXFromChunk", [3, -1, blocks[0], 0]),
+                            ("InsertFXFromChunk", [3, -1, blocks[1], 2])]
     assert out["ok"] and [i["fx_name"] for i in out["imported"]] == [
         "VST: Loki Bass (Solemn Tones)", "LV2: GxAmplifier-X (Guitarix team)"]
 
@@ -520,17 +523,17 @@ def test_undo_state_and_time_signature(reaper):
 def test_render_project_none_becomes_sentinels(reaper):
     reaper.response = {"ok": True, "silent": False}
     run(srv.render_project("C:/tmp/out.wav"))
-    assert reaper.last == ("RenderProject", ["C:/tmp/out.wav", -1, -1, 0, False, False, -60])
+    assert reaper.last == ("RenderProject", ["C:/tmp/out.wav", -1, -1, 0, False, False, -60, MP3])
     run(srv.render_project("C:/tmp/out.wav", 1.0, 3.0, 0.5, overwrite=True))
-    assert reaper.last == ("RenderProject", ["C:/tmp/out.wav", 1.0, 3.0, 0.5, True, False, -60])
+    assert reaper.last == ("RenderProject", ["C:/tmp/out.wav", 1.0, 3.0, 0.5, True, False, -60, MP3])
     run(srv.render_project("C:/tmp/out.wav", skip_postprocessing=True))
-    assert reaper.last == ("RenderProject", ["C:/tmp/out.wav", -1, -1, 0, False, True, -60])
+    assert reaper.last == ("RenderProject", ["C:/tmp/out.wav", -1, -1, 0, False, True, -60, MP3])
 
 
 def test_render_project_with_only_an_end_starts_at_zero(reaper):
     reaper.response = {"ok": True, "silent": False}
     run(srv.render_project("C:/tmp/out.wav", end_time=8.0, tail_seconds=1.5, delay_seconds=0))
-    assert reaper.calls == [("RenderProject", ["C:/tmp/out.wav", 0.0, 8.0, 1.5, False, False, -60])]
+    assert reaper.calls == [("RenderProject", ["C:/tmp/out.wav", 0.0, 8.0, 1.5, False, False, -60, MP3])]
 
 
 def test_render_project_with_only_a_start_ends_at_the_project_length(reaper):
@@ -538,7 +541,7 @@ def test_render_project_with_only_a_start_ends_at_the_project_length(reaper):
     run(srv.render_project("C:/tmp/out.wav", start_time=3.0, tail_seconds=1.5, delay_seconds=0))
     assert reaper.calls == [
         ("GetProjectLength", [0]),
-        ("RenderProject", ["C:/tmp/out.wav", 3.0, 42.0, 1.5, False, False, -60]),
+        ("RenderProject", ["C:/tmp/out.wav", 3.0, 42.0, 1.5, False, False, -60, MP3]),
     ]
 
 
@@ -586,14 +589,14 @@ def test_render_waits_for_the_projects_render_delay_before_rendering(render_brid
     bridge = render_bridge(settings=srv.RENDER_DELAY_START | 2048, delay=2.5)
     out = run(srv.render_project("C:/tmp/out.wav"))
     assert rendered(bridge) == [("sleep", 2.5),
-                                ("RenderProject", ["C:/tmp/out.wav", -1, -1, 0, False, False, -60])]
+                                ("RenderProject", ["C:/tmp/out.wav", -1, -1, 0, False, False, -60, MP3])]
     assert out["delay_seconds"] == 2.5
 
 
 def test_render_ignores_a_delay_value_the_project_has_switched_off(render_bridge):
     bridge = render_bridge(settings=2048, delay=7.0)
     out = run(srv.render_project("C:/tmp/out.wav"))
-    assert rendered(bridge) == [("RenderProject", ["C:/tmp/out.wav", -1, -1, 0, False, False, -60])]
+    assert rendered(bridge) == [("RenderProject", ["C:/tmp/out.wav", -1, -1, 0, False, False, -60, MP3])]
     assert out["delay_seconds"] == 0
 
 
@@ -695,7 +698,7 @@ def test_render_says_which_files_reaper_could_not_find(render_bridge, silent):
 def test_the_sound_threshold_is_passed_to_the_bridge(render_bridge):
     bridge = render_bridge()
     run(srv.render_project("C:/tmp/out.wav", delay_seconds=0, sound_threshold_db=-45.5))
-    assert rendered(bridge) == [("RenderProject", ["C:/tmp/out.wav", -1, -1, 0, False, False, -45.5])]
+    assert rendered(bridge) == [("RenderProject", ["C:/tmp/out.wav", -1, -1, 0, False, False, -45.5, MP3])]
 
 
 @pytest.mark.parametrize("bad", [float("nan"), float("inf"), float("-inf")])
@@ -810,7 +813,7 @@ def test_render_region_renders_the_regions_start_to_its_end(render_bridge):
     out = run(srv.render_region(2, "C:/tmp/r.wav"))
     assert [e for e in bridge.events if e[0] in ("GetProjectRegions", "RenderProject")] == [
         ("GetProjectRegions", []),
-        ("RenderProject", ["C:/tmp/r.wav", 12.0, 14.5, 0, False, False, -60]),
+        ("RenderProject", ["C:/tmp/r.wav", 12.0, 14.5, 0, False, False, -60, MP3]),
     ]
     assert out["ok"] is True
     assert out["region"] == {"index": 2, "name": "Chorus", "start": 12.0, "end": 14.5}
@@ -820,7 +823,7 @@ def test_render_region_passes_render_projects_options(render_bridge):
     bridge = render_bridge(settings=srv.RENDER_DELAY_START, delay=3.0)
     run(srv.render_region(1, "C:/tmp/r.wav", tail_seconds=1.5, overwrite=True,
                           skip_postprocessing=True, delay_seconds=0, sound_threshold_db=-50))
-    assert rendered(bridge)[-1] == ("RenderProject", ["C:/tmp/r.wav", 2.0, 6.0, 1.5, True, True, -50])
+    assert rendered(bridge)[-1] == ("RenderProject", ["C:/tmp/r.wav", 2.0, 6.0, 1.5, True, True, -50, MP3])
     assert ("sleep", 3.0) not in bridge.events
 
 
@@ -1110,16 +1113,16 @@ def test_a_channel_count_reaper_did_not_keep_is_reported(monkeypatch):
     assert out == {"ok": False, "error": "REAPER kept the track at 128 channels instead of 256", "channels": 128}
 
 
-def test_reverse_reverb_sends_the_method_defaults(reaper):
+def test_reverse_reverb_leaves_what_follows_the_song_to_the_bridge(reaper):
     run(srv.add_reverse_reverb(2, [19.0, 72.2]))
     func, args = reaper.last
     s = args[0]
     assert func == "AddReverseReverb"
     assert s["track_index"] == 2 and s["words"] == [19.0, 72.2]
-    assert (s["lead_in_s"], s["phrase_s"], s["length_s"], s["level_db"], s["center_db"]) == (3.4, 2.4, 5.0, -1.0, -12.0)
-    assert (s["highpass_hz"], s["lowpass_from_hz"], s["lowpass_to_hz"], s["room_size"]) == (220.0, 450.0, 14000.0, 98.0)
-    assert s["handoff"][0] == [-0.14, 0.0] and s["handoff"][-1] == [1.6, None]
-    assert s["audible_db"] == srv.MEASURE_AUDIBLE_DB and "folder" not in s
+    assert not {"lead_in_s", "length_s", "room_size", "threshold_db", "fade_in_s", "handoff", "folder"} & set(s)
+    assert (s["phrase_s"], s["level_db"], s["opening_db"]) == (0.25, -2.5, -4.0)
+    assert s["handoff_shape"] == srv.REVERSE_REVERB_HANDOFF
+    assert s["audible_db"] == srv.MEASURE_AUDIBLE_DB
     assert reaper.last_timeout == srv.RENDER_TIMEOUT
 
 
@@ -1127,6 +1130,16 @@ def test_reverse_reverb_passes_settings_and_folder(reaper):
     run(srv.add_reverse_reverb(0, [10.0], lead_in_s=2.0, handoff=[[0, -3], [1, None]], output_folder="D:/rr"))
     s = reaper.last[1][0]
     assert s["lead_in_s"] == 2.0 and s["handoff"] == [[0, -3], [1, None]] and s["folder"] == "D:/rr"
+    assert "handoff_shape" not in s
+
+
+def test_oversampling_is_read_for_the_plugin_it_belongs_to():
+    assert [fx["oversampling"] for fx in srv.parse_rpp_fx(RPP)[1]["fx"]] == [0, 2]
+    assert "OVERSAMPLE" not in srv.parse_rpp_fx(RPP)[1]["fx"][1]["block"]
+
+
+def test_the_mp3_format_is_reapers_own_constant_bit_rate_setting():
+    assert srv.mp3_render_format(320) == "bDNwbUABAAABAAAACgAAAP////8EAAAAQAEAAAAAAAA="
 
 
 @pytest.mark.parametrize("args, fragment", [((0, []), "at least one time"), ((-1, [3.0]), "track_index")])

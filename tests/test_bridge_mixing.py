@@ -418,8 +418,10 @@ def test_eq_bands_say_which_band_each_parameter_is_its_type_and_whether_it_is_on
 # Reverse reverb
 
 @pytest.mark.parametrize("kwargs, error", [
-    ({"lead_in_s": 5.0}, "lead_in_s must be shorter than length_s"),
-    ({"handoff": [[2.0, -6.0]]}, "handoff[1] falls outside the swell"),
+    ({"lead_in_s": 5.0, "length_s": 5.0}, "lead_in_s must be shorter than length_s"),
+    ({"handoff": [[2.0, -6.0]], "lead_in_s": 1.0, "length_s": 2.0}, "handoff[1] falls outside the swell"),
+    ({"handoff": [["soon", -6.0]]}, "handoff[1] must be [seconds after the word, dB]"),
+    ({"rise_db": 0}, "rise_db must be a positive number"),
     ({"phrase_s": 0}, "phrase_s must be a positive number"),
     ({"words": [-1.0]}, "words[1] must be a time in seconds, 0 or later"),
 ])

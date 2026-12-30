@@ -17,7 +17,7 @@ Free and open source. Windows, macOS and Linux. Works with Claude Desktop, Claud
 desktop app, Codex, Gemini CLI, GitHub Copilot, Cursor and other AI apps that support MCP servers.
 [twelvetake.com/tools/reaper-mcp](https://twelvetake.com/tools/reaper-mcp/)
 
-**Version:** 1.17.1
+**Version:** 1.18.0
 
 ## What It Does
 
@@ -293,7 +293,9 @@ approved folders.
 |---------|---------|--------------|
 | `REAPER_FILE_TIMEOUT` | `5.0` | Seconds to wait for REAPER to answer a call, except for rendering and measuring. REAPER answers only after the work finishes, so a slow operation such as freezing a track or opening a project can report a timeout while REAPER completes it normally. A higher value also delays the report when the bridge is not running. |
 | `REAPER_RENDER_TIMEOUT` | `600` | Seconds to wait for a render or a measurement (`render_project`, `render_stems`, `render_regions` and the measuring tools), which run at roughly real time. Stems through the master and region files wait this long for each file. Raise it for renders longer than ten minutes. |
-| `REAPER_FX_LOAD_TIMEOUT` | `60` | Seconds to wait for a plugin to load when one is added or copied, when an FX chain or track template is loaded, and for each plugin `import_fx_from_project` loads. Raise it for instruments with large sample libraries. |
+| `REAPER_BUSY_TIMEOUT` | `90` | Extra seconds to wait when REAPER is running but held up, for example while it saves a large project. |
+| `REAPER_MP3_KBPS` | `320` | Bit rate of an MP3 made with `render_project` or `render_region`, in kbps. A project already set to render MP3 keeps its own MP3 settings. |
+| `REAPER_FX_LOAD_TIMEOUT` | `60` | Seconds to wait for a plugin to load or unload when one is added, copied or removed, when an undo brings one back, when an FX chain or track template is loaded, and for each plugin `import_fx_from_project` loads. Raise it for instruments with large sample libraries. |
 | `REAPER_MEASURE_AUDIBLE_DB` | `-60` | Level in dBFS above which `measure_loudness` and `measure_spectrum` count a track as playing, for `audible_seconds`. |
 | `REAPER_MCP_ALLOWED_PATHS` | unset (no limit) | Folders your assistant may work in. See [Limiting What Your Assistant Can Reach](#limiting-what-your-assistant-can-reach). |
 | `REAPER_MCP_ALLOW_UNSAVED` | `1` | With folder limits on, `0` refuses work on a project that has never been saved. |
@@ -378,7 +380,7 @@ Your assistant chooses these tools itself. This list is for AI assistants and de
 | `apply_track_template(name, after_track_index?)` | Add a saved track template's tracks where you want them |
 | `list_track_templates(name_contains?)` | List saved track templates |
 
-### FX Operations (26 tools)
+### FX Operations (27 tools)
 
 | Tool | Description |
 |------|-------------|
@@ -388,11 +390,12 @@ Your assistant chooses these tools itself. This list is for AI assistants and de
 | `track_fx_move(index, fx_index, new_position)` | Reorder FX in the chain |
 | `track_fx_copy_to_track(src_index, fx_index, dest_index, position?, move?)` | Copy or move FX with its settings to another track |
 | `get_project_file_fx(rpp_path)` | List each track's FX in another saved project |
-| `import_fx_from_project(rpp_path, src_index, fx_index, dest_index, position?)` | Copy FX (or the whole chain) with its settings from another project |
+| `import_fx_from_project(rpp_path, src_index, fx_index, dest_index, position?)` | Copy FX (or the whole chain) with its settings and oversampling from another project |
 | `track_fx_delete(index, fx_index)` | Remove FX |
 | `track_fx_get_name(index, fx_index)` | Get FX name |
 | `track_fx_get_enabled(index, fx_index)` | Check if enabled |
-| `track_fx_set_enabled(index, fx_index, enabled)` | Enable/bypass FX |
+| `track_fx_set_enabled(index, fx_index, enabled)` | Enable/bypass FX, or with `fx_index` -1 the track's whole FX chain |
+| `track_fx_set_offline(index, fx_index, offline?)` | Take a plugin offline, which keeps its settings and frees its memory, or bring it back |
 | `track_fx_set_oversampling(index, fx_index, level)` | Set an FX plugin's oversampling, from off to about 768 kHz |
 | `track_fx_get_num_params(index, fx_index)` | Count parameters |
 | `track_fx_get_param_name(index, fx_index, param)` | Get parameter name |
@@ -457,7 +460,7 @@ Multi-take workflows: list/switch/delete takes, explode/crop, REAPER 7 fixed-lan
 | `delete_take(track, item, take)` | Delete a specific take |
 | `select_comp_lane(track, lane)` | Play one fixed lane exclusively (lane comping) |
 
-### Routing (11 tools)
+### Routing (12 tools)
 
 | Tool | Description |
 |------|-------------|
@@ -469,6 +472,7 @@ Multi-take workflows: list/switch/delete takes, explode/crop, REAPER 7 fixed-lan
 | `set_send(index, send_index, volume_db?, pan?, mute?, mode?, phase_inverted?, mono?)` | Change a send's settings |
 | `set_send_dest_channels(index, send_index, chan)` | Route to specific channels |
 | `set_send_source_channels(index, send_index, chan)` | Set source channels |
+| `split_instrument_outputs(track_index, outputs?, bus_name?, fx_index?, measure?, drop_silent?, start_time?, end_time?)` | Put a multi-output instrument's outputs, such as a drum plugin's kick, snare and toms, on their own tracks in a bus folder, with each output's level |
 | `setup_sidechain_send(src, dest, db)` | Create sidechain send |
 | `configure_reacomp_sidechain(index, fx_index, use)` | Configure ReaComp sidechain |
 | `setup_sidechain_compression(trigger, target, fx, db)` | Complete sidechain setup |
@@ -490,7 +494,7 @@ Multi-take workflows: list/switch/delete takes, explode/crop, REAPER 7 fixed-lan
 | `get_play_rate()` | Get the project playback rate |
 | `set_play_rate(rate)` | Set the project playback rate (0.25 to 4) |
 
-### Project (13 tools)
+### Project (17 tools)
 
 | Tool | Description |
 |------|-------------|
@@ -498,6 +502,10 @@ Multi-take workflows: list/switch/delete takes, explode/crop, REAPER 7 fixed-lan
 | `save_project()` | Save current project |
 | `create_project()` | Create new project (REAPER cannot name an unsaved project) |
 | `open_project(path)` | Open project file |
+| `list_open_projects()` | List the projects open in REAPER's tabs, with length, tempo, track count and unsaved changes |
+| `switch_project(project, hold?)` | Bring an open project to the front by name or index, and keep edits from landing in another tab |
+| `save_project_set(path, overwrite?)` | Save the list of open projects, such as an album's songs, to one file |
+| `open_project_set(path)` | Open every project in a saved list, each in its own tab |
 | `get_project_path()` | Get project directory |
 | `get_project_name()` | Get project filename |
 | `get_project_length()` | Get project length (seconds) |
@@ -522,7 +530,7 @@ Multi-take workflows: list/switch/delete takes, explode/crop, REAPER 7 fixed-lan
 
 | Tool | Description |
 |------|-------------|
-| `render_project(path, start, end, tail, skip_postprocessing, delay_seconds, sound_threshold_db)` | Render to audio file; lists the project's normalization, fades and other processing, or skips them; waits for plugins to load first; reports the file's peak level, whether it is silent, and when its sound starts |
+| `render_project(path, start, end, tail, skip_postprocessing, delay_seconds, sound_threshold_db)` | Render to an audio file, WAV or MP3 by its name; lists the project's normalization, fades and other processing, or skips them; waits for plugins to load first; reports the file's peak level, whether it is silent, and when its sound starts |
 | `render_region(index, path, ...)` | Render the master mix over a region to an audio file, with `render_project`'s other options |
 | `render_stems(output_folder, track_indices?, through_master?, start_time?, end_time?, region_index?, name_pattern?, overwrite?, skip_postprocessing?)` | Render one WAV file per track, with or without the master's processing; each file checked for silence |
 | `render_regions(output_folder, region_indices?, name_pattern?, tail_seconds?, overwrite?, skip_postprocessing?)` | Render the master mix of each region to its own WAV file, named after the region; each file checked for silence |
@@ -680,14 +688,16 @@ instrument, or bends land on the wrong pitch.
 | `delete_selected_items()` | Delete selected items |
 | `set_ripple_editing(mode?)` | Set ripple editing to off, one track or all tracks, or report the mode |
 
-### Measurement (4 tools)
+### Measurement (6 tools)
 
 | Tool | Description |
 |------|-------------|
 | `measure_loudness(track, item, start, end)` | Integrated, short-term max and momentary max LUFS, loudness range, sample peak, true peak |
 | `measure_spectrum(track, item, start, end)` | Octave-band levels, spectral centroid, tilt, stereo correlation, side-to-mid, balance |
 | `find_silence(track, item, threshold_db, min_length_s)` | Quiet stretches of an item, or of every audio item on a track, in project seconds with edges measured to the sample |
-| `measure_tracks(track_indices?, start_time?, end_time?, spectrum?)` | `measure_loudness` for many tracks in one pass, and `measure_spectrum` with `spectrum` |
+| `measure_tracks(track_indices?, start_time?, end_time?, spectrum?)` | `measure_loudness` for many tracks in one pass (-1 for the master), and `measure_spectrum` with `spectrum` |
+| `measure_projects(projects?, bands?)` | Measure the master mix of every open project the same way, to compare the songs of an album |
+| `match_projects(target_lufs?, basis?, max_true_peak_db?, projects?, apply?)` | Work out, and with `apply` make, the master fader change that brings the open projects to like levels |
 
 `measure_loudness` and `measure_spectrum` measure the master mix unless you give them a track or an item. The loudness figures come
 from REAPER's own loudness measurement. True peak, the spectrum and the stereo figures come from the
@@ -703,7 +713,7 @@ published tolerances.
 |------|-------------|
 | `add_mastering_chain()` | Add ReaEQ, ReaComp, ReaEQ and ReaLimit to master |
 | `add_parallel_compression(track, db)` | Set up NY compression |
-| `add_reverse_reverb(track, words, ...)` | A reverse reverb swell into the first word of each line, handing off to the voice, with REAPER's own plugins |
+| `add_reverse_reverb(track, words, ...)` | A reverse reverb swell that builds into the first word of each line and fades under the voice, fitted to the song's tempo, with REAPER's own plugins |
 | `create_bus(name, tracks, keep_direct?)` | Route tracks through a new submix bus; `keep_direct` makes it a parallel bus |
 | `add_eq(track)` | Add ReaEQ |
 | `add_compressor(track)` | Add ReaComp |

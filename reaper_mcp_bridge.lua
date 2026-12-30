@@ -4,7 +4,7 @@
 -- - All DSL (Domain Specific Language) functions for natural language control
 -- Profile selection is handled by the Python MCP server, not this bridge
 
-local BRIDGE_VERSION = "1.17.0"
+local BRIDGE_VERSION = "1.18.0"
 local BRIDGE_SOURCE = debug and debug.getinfo and debug.getinfo(1, "S").source or ""
 local BRIDGE_PATH = BRIDGE_SOURCE:sub(1, 1) == "@" and BRIDGE_SOURCE:sub(2) or ""
 local INSTANCE_SECTION = "TwelveTake_REAPER_MCP"
@@ -665,7 +665,8 @@ local function GetTrackFXList(track_index)
         })
     end
 
-    return {ok = true, fx = fx, fx_count = fx_count, ret = fx_count}
+    return {ok = true, fx = fx, fx_count = fx_count, ret = fx_count,
+            chain_bypassed = reaper.GetMediaTrackInfo_Value(track, "I_FXEN") == 0 or nil}
 end
 
 -- Get all tracks with detailed info
@@ -1466,6 +1467,7 @@ local function GetProjectSummary()
                 solo = solo,
                 fx_count = fx_count,
                 fx_names = fx_names,
+                chain_bypassed = fx_count > 0 and reaper.GetMediaTrackInfo_Value(track, "I_FXEN") == 0 or nil,
                 folder_depth = reaper.GetTrackDepth(track) > 0 and reaper.GetTrackDepth(track) or nil,
                 is_folder = reaper.GetMediaTrackInfo_Value(track, "I_FOLDERDEPTH") == 1 or nil,
                 parent_index = reaper.GetParentTrack(track)
@@ -1491,6 +1493,7 @@ local function GetProjectSummary()
         volume_db = linear_to_db(master_vol),
         fx_count = master_fx_count,
         fx_names = master_fx_names,
+        chain_bypassed = master_fx_count > 0 and reaper.GetMediaTrackInfo_Value(master, "I_FXEN") == 0 or nil,
         hidden_in = hidden_in_of(master, true)
     }
 
@@ -1582,7 +1585,7 @@ local function track_fx_block(chunk, fx_index)
     return nil, "FX not found at index " .. tostring(fx_index)
 end
 
-local function InsertFXFromChunk(track_index, position, fx_block)
+local function InsertFXFromChunk(track_index, position, fx_block, oversampling)
     if type(fx_block) ~= "string" or not fx_block:find("^%s*BYPASS") then
         return {ok = false, error = "fx_block must be an FX chain entry starting with BYPASS"}
     end
@@ -1618,7 +1621,15 @@ local function InsertFXFromChunk(track_index, position, fx_block)
         return {ok = false, error = "REAPER could not load the FX from its chunk"}
     end
     local _, name = reaper.TrackFX_GetFXName(dest, position, "")
-    return {ok = true, dest_fx_index = position, name = name}
+    local result = {ok = true, dest_fx_index = position, name = name}
+    if type(oversampling) == "number" and oversampling > 0 then
+        local set = SetFXOversampling(track_index, position, oversampling)
+        result.oversampling = set.ok and set.oversampling or 0
+        if result.oversampling ~= oversampling then
+            result.note = "This FX was oversampled (level " .. math.floor(oversampling) .. ") in the other project and REAPER did not take that setting here."
+        end
+    end
+    return result
 end
 
 -- Report the deployed bridge's version so the server can detect a stale script.
@@ -2355,7 +2366,7 @@ end
 -- only the caller's beat->PPQ conversion of pivot/window touches ppq_per_qn.
 -- [D10] past item end: allowed as-is + counted. Before item start: REAPER refuses it, so the
 -- start clamps to item_start_ppq while the scaled end STAYS PUT — the note comes out shorter
--- (Dave's call 2026-07-16, option (a): every end stays faithful to the scaling). Order is
+-- (every end stays faithful to the scaling). Order is
 -- clamp-then-floor: a clamp can shorten a note toward zero, and a note whose whole scaled span
 -- lands before the item start would otherwise end up with new_end < new_start, so the 1-tick
 -- min length runs last and turns that into a legal 1-tick note at the item start.
@@ -2751,7 +2762,7 @@ end
 -- Render the master mix via "render using last settings", leaving the project's
 -- render settings exactly as they were found. Extracted from the dispatcher so the
 -- lupa suite can pin its exit paths; the wire name and arguments are unchanged.
-local function RenderProject(path, start_t, end_t, tail, overwrite, skip_postprocessing, sound_threshold)
+local function RenderProject(path, start_t, end_t, tail, overwrite, skip_postprocessing, sound_threshold, mp3_format)
     local dir = path:match("^(.*)[/\\]") or ""
     local file = path:match("[^/\\]+$") or path
     local base = file:gsub("%.[A-Za-z0-9]+$", "")
@@ -2771,6 +2782,7 @@ local function RenderProject(path, start_t, end_t, tail, overwrite, skip_postpro
     local prev_file     = select(2, reaper.GetSetProjectInfo_String(0, "RENDER_FILE", "", false)) or ""
     local prev_pattern  = select(2, reaper.GetSetProjectInfo_String(0, "RENDER_PATTERN", "", false)) or ""
     local prev_format   = select(2, reaper.GetSetProjectInfo_String(0, "RENDER_FORMAT", "", false)) or ""
+    local prev_format2  = select(2, reaper.GetSetProjectInfo_String(0, "RENDER_FORMAT2", "", false)) or ""
     local prev_settings = reaper.GetSetProjectInfo(0, "RENDER_SETTINGS", 0, false)
     local prev_bounds   = reaper.GetSetProjectInfo(0, "RENDER_BOUNDSFLAG", 0, false)
     local prev_start    = reaper.GetSetProjectInfo(0, "RENDER_STARTPOS", 0, false)
@@ -2783,6 +2795,7 @@ local function RenderProject(path, start_t, end_t, tail, overwrite, skip_postpro
         reaper.GetSetProjectInfo_String(0, "RENDER_FILE", prev_file, true)
         reaper.GetSetProjectInfo_String(0, "RENDER_PATTERN", prev_pattern, true)
         reaper.GetSetProjectInfo_String(0, "RENDER_FORMAT", prev_format, true)
+        reaper.GetSetProjectInfo_String(0, "RENDER_FORMAT2", prev_format2, true)
         reaper.GetSetProjectInfo(0, "RENDER_SETTINGS", prev_settings, true)
         reaper.GetSetProjectInfo(0, "RENDER_BOUNDSFLAG", prev_bounds, true)
         reaper.GetSetProjectInfo(0, "RENDER_STARTPOS", prev_start, true)
@@ -2830,8 +2843,17 @@ local function RenderProject(path, start_t, end_t, tail, overwrite, skip_postpro
 
     reaper.GetSetProjectInfo_String(0, "RENDER_FILE", dir, true)
     reaper.GetSetProjectInfo_String(0, "RENDER_PATTERN", base, true)
-    if ext and ext:lower() == "wav" then
-        reaper.GetSetProjectInfo_String(0, "RENDER_FORMAT", "evaw", true)
+    local kind = ext and ext:lower()
+    if kind == "wav" or kind == "mp3" then
+        local format = "evaw"
+        if kind == "mp3" then
+            local MP3_BASE64 = "bDNwb"
+            format = mp3_format or "l3pm"
+            if prev_format2:sub(1, #MP3_BASE64) == MP3_BASE64 then format = prev_format2 end
+            if prev_format:sub(1, #MP3_BASE64) == MP3_BASE64 then format = prev_format end
+        end
+        reaper.GetSetProjectInfo_String(0, "RENDER_FORMAT", format, true)
+        reaper.GetSetProjectInfo_String(0, "RENDER_FORMAT2", "", true)
     end
     -- master mix, source = master
     local users_render_options = 256 | 512 | 1024 | 2048
@@ -2946,9 +2968,9 @@ local function RenderProject(path, start_t, end_t, tail, overwrite, skip_postpro
     if (target_size(path) or 0) == 0 then
         return {ok = false, error = "Render wrote " .. tostring(targets)
             .. ", not the requested " .. path
-            .. ". Only a .wav extension sets the render format; any other extension"
+            .. ". Only .wav and .mp3 extensions set the render format; any other extension"
             .. " renders in the format the project is already configured for."
-            .. " Ask for a .wav path, or set the project's render format to match."}
+            .. " Ask for a .wav or .mp3 path, or set the project's render format to match."}
     end
 
     local result = {ok = true, ret = true, output = path, targets = targets, processing = processing,
@@ -3178,6 +3200,25 @@ local function read_analyzer(base)
     }
 end
 
+function audible.has_unheard_channels(track)
+    return reaper.GetMediaTrackInfo_Value(track, "I_NCHAN") > 2
+        and reaper.GetMediaTrackInfo_Value(reaper.GetMasterTrack(0), "I_NCHAN") <= 2
+end
+
+function audible.listen_in(helper, track)
+    reaper.GetSetMediaTrackInfo_String(helper, "P_NAME", MEASURE_HELPER_NAME, true)
+    reaper.SetMediaTrackInfo_Value(helper, "B_MAINSEND", 0)
+    reaper.SetMediaTrackInfo_Value(helper, "D_VOL", 1)
+    reaper.SetMediaTrackInfo_Value(helper, "D_PAN", 0)
+    reaper.SetMediaTrackInfo_Value(helper, "B_SOLO_DEFEAT", 1)
+    local send = reaper.CreateTrackSend(track, helper)
+    for key, value in pairs({I_SENDMODE = 0, D_VOL = 1, D_PAN = 0, B_MUTE = 0, B_PHASE = 0,
+                             B_MONO = 0, I_SRCCHAN = 0, I_DSTCHAN = 0}) do
+        reaper.SetTrackSendInfo_Value(track, 0, send, key, value)
+    end
+    reaper.SetTrackSelected(helper, true)
+end
+
 local function measure_target(track_index, item_index, start_t, end_t, want_analyzer, audible_db)
     local master = reaper.GetMasterTrack(0)
     local track = track_index == -1 and master or reaper.GetTrack(0, track_index)
@@ -3263,6 +3304,12 @@ local function measure_target(track_index, item_index, start_t, end_t, want_anal
         if want_analyzer and not rel then
             note = "The TwelveTake MCP Analyzer is not installed, so true peak and the spectrum are unavailable. " .. ANALYZER_HINT
         end
+        local heard_only = track ~= master and audible.has_unheard_channels(track)
+        if track ~= master and (rel or heard_only) then
+            reaper.InsertTrackAtIndex(0, false)
+            helper = reaper.GetTrack(0, 0)
+            audible.listen_in(helper, track)
+        end
         if rel then
             if track == master then
                 if reaper.GetMediaTrackInfo_Value(master, "I_FXEN") == 0 then
@@ -3272,19 +3319,6 @@ local function measure_target(track_index, item_index, start_t, end_t, want_anal
                     analyzer_track = master
                 end
             else
-                reaper.InsertTrackAtIndex(0, false)
-                helper = reaper.GetTrack(0, 0)
-                reaper.GetSetMediaTrackInfo_String(helper, "P_NAME", MEASURE_HELPER_NAME, true)
-                reaper.SetMediaTrackInfo_Value(helper, "B_MAINSEND", 0)
-                reaper.SetMediaTrackInfo_Value(helper, "D_VOL", 1)
-                reaper.SetMediaTrackInfo_Value(helper, "D_PAN", 0)
-                reaper.SetMediaTrackInfo_Value(helper, "B_SOLO_DEFEAT", 1)
-                local send = reaper.CreateTrackSend(track, helper)
-                for key, value in pairs({I_SENDMODE = 0, D_VOL = 1, D_PAN = 0, B_MUTE = 0, B_PHASE = 0,
-                                         B_MONO = 0, I_SRCCHAN = 0, I_DSTCHAN = 0}) do
-                    reaper.SetTrackSendInfo_Value(track, 0, send, key, value)
-                end
-                reaper.SetTrackSelected(helper, true)
                 analyzer_track = helper
             end
         end
@@ -3324,7 +3358,7 @@ local function measure_target(track_index, item_index, start_t, end_t, want_anal
         end
 
         local entries = parse_render_stats(text)
-        local stats = helper and entries[2] or entries[1]
+        local stats = entries[helper and not heard_only and 2 or 1]
         if not stats then
             return nil, {ok = false, error = "REAPER returned no measurement for this target", stats = text}
         end
@@ -5042,7 +5076,7 @@ do
 
     local function render_state()
         local saved = {strings = {}, values = {}}
-        for _, key in ipairs({"RENDER_FILE", "RENDER_PATTERN", "RENDER_FORMAT"}) do
+        for _, key in ipairs({"RENDER_FILE", "RENDER_PATTERN", "RENDER_FORMAT", "RENDER_FORMAT2"}) do
             saved.strings[key] = select(2, reaper.GetSetProjectInfo_String(0, key, "", false)) or ""
         end
         for _, key in ipairs({"RENDER_SETTINGS", "RENDER_BOUNDSFLAG", "RENDER_STARTPOS", "RENDER_ENDPOS",
@@ -5068,6 +5102,7 @@ do
         reaper.GetSetProjectInfo_String(0, "RENDER_FILE", folder, true)
         reaper.GetSetProjectInfo_String(0, "RENDER_PATTERN", pattern, true)
         reaper.GetSetProjectInfo_String(0, "RENDER_FORMAT", "evaw", true)
+        reaper.GetSetProjectInfo_String(0, "RENDER_FORMAT2", "", true)
         local prev = math.floor(saved.values.RENDER_SETTINGS or 0)
         reaper.GetSetProjectInfo(0, "RENDER_SETTINGS", (prev & USERS_RENDER_OPTIONS) | source, true)
         reaper.GetSetProjectInfo(0, "RENDER_ADDTOPROJ", math.floor(saved.values.RENDER_ADDTOPROJ or 0) & ~3, true)
@@ -5733,6 +5768,35 @@ do
 
     local function MeasureTracks(s)
         s = settings_of(s)
+        if type(s.tracks) == "table" then
+            local rest, wanted = {}, 0
+            for _, index in ipairs(s.tracks) do
+                if index == -1 then wanted = wanted + 1 else rest[#rest + 1] = index end
+            end
+            if wanted > 1 then return fail("Track -1 is listed twice") end
+            if wanted == 1 then
+                local range_err = check_range(s)
+                if range_err then return fail(range_err) end
+                local result = {ok = true, tracks = as_array({})}
+                if #rest > 0 then
+                    local others = {}
+                    for key, value in pairs(s) do others[key] = value end
+                    others.tracks = rest
+                    result = DSL_FUNCTIONS.MeasureTracks(others)
+                    if not result.ok then return result end
+                end
+                local measure = s.spectrum and DSL_FUNCTIONS.MeasureMix or function(from, to, audible_db)
+                    return DSL_FUNCTIONS.MeasureLoudness(-1, -1, from, to, audible_db)
+                end
+                local mix = measure(s.start_time or -1, s.end_time or -1, s.audible_db)
+                if not mix.ok then return mix end
+                mix.ok, mix.track_index, mix.name = nil, -1, "MASTER"
+                if result.missing_files == nil then result.missing_files = mix.missing_files end
+                mix.missing_files = nil
+                table.insert(result.tracks, 1, mix)
+                return result
+            end
+        end
         local err = check_range(s)
         if err then return fail(err) end
         local chosen
@@ -5778,22 +5842,21 @@ do
             if not rel then
                 note = "The TwelveTake MCP Analyzer is not installed, so true peak, playing time and the spectrum are unavailable. " .. ANALYZER_HINT
             end
-            if rel then
-                reaper.gmem_attach(ANALYZER_GMEM)
+            local need_helpers = rel ~= nil
+            for _, c in ipairs(chosen) do
+                c.heard_only = audible.has_unheard_channels(c.track)
+                need_helpers = need_helpers or c.heard_only
+            end
+            if need_helpers then
                 for k, c in ipairs(chosen) do
                     reaper.InsertTrackAtIndex(k - 1, false)
-                    local helper = reaper.GetTrack(0, k - 1)
-                    helpers[k] = helper
-                    reaper.GetSetMediaTrackInfo_String(helper, "P_NAME", MEASURE_HELPER_NAME, true)
-                    reaper.SetMediaTrackInfo_Value(helper, "B_MAINSEND", 0)
-                    reaper.SetMediaTrackInfo_Value(helper, "D_VOL", 1)
-                    reaper.SetMediaTrackInfo_Value(helper, "D_PAN", 0)
-                    reaper.SetMediaTrackInfo_Value(helper, "B_SOLO_DEFEAT", 1)
-                    local send = reaper.CreateTrackSend(c.track, helper)
-                    for key, value in pairs({I_SENDMODE = 0, D_VOL = 1, D_PAN = 0, B_MUTE = 0, B_PHASE = 0,
-                                             B_MONO = 0, I_SRCCHAN = 0, I_DSTCHAN = 0}) do
-                        reaper.SetTrackSendInfo_Value(c.track, 0, send, key, value)
-                    end
+                    helpers[k] = reaper.GetTrack(0, k - 1)
+                    audible.listen_in(helpers[k], c.track)
+                end
+            end
+            if rel then
+                reaper.gmem_attach(ANALYZER_GMEM)
+                for k, helper in ipairs(helpers) do
                     if add_analyzer_quietly(helper, rel, k - 1) < 0 then
                         note = "The TwelveTake MCP Analyzer could not be loaded. " .. ANALYZER_HINT
                         break
@@ -5808,25 +5871,23 @@ do
                     reaper.gmem_write(base + 21, audible.window_s)
                     reaper.gmem_write(base + 17, reaper.time_precise() + k)
                     reaper.gmem_write(base, 1)
-                    reaper.SetTrackSelected(helper, true)
                 end
             end
             for _, c in ipairs(chosen) do reaper.SetTrackSelected(c.track, true) end
             local action = ranged and "42439" or "42438"
             local text = audible.dry_run_stats(action)
-            for k = 1, #helpers do reaper.gmem_write((k - 1) * audible.block, 0) end
-            local entries = parse_render_stats(text)
-            local offset = 0
-            for _, h in ipairs(helpers) do
-                if reaper.IsTrackSelected(h) then offset = offset + 1 end
+            if rel then
+                for k = 1, #helpers do reaper.gmem_write((k - 1) * audible.block, 0) end
             end
+            local entries = parse_render_stats(text)
+            local offset = #helpers
             if #entries ~= offset + #chosen then
                 return nil, fail("REAPER returned " .. #entries .. " measurements for " .. #chosen .. " tracks")
             end
             local list = as_array({})
-            local use_analyzer = offset == #chosen and not note
+            local use_analyzer = rel and not note
             for k, c in ipairs(chosen) do
-                local stats = entries[offset + k]
+                local stats = entries[c.heard_only and k or offset + k]
                 local raw
                 local track_note = nil
                 if use_analyzer then
@@ -10349,7 +10410,7 @@ local function dispatch_call(fname, args)
                             local result = RenderProject(args[1], tonumber(args[2]) or -1,
                                                          tonumber(args[3]) or -1,
                                                          tonumber(args[4]) or 0, args[5],
-                                                         args[6] == true, tonumber(args[7]))
+                                                         args[6] == true, tonumber(args[7]), args[8])
                             for k, v in pairs(result) do
                                 response[k] = v
                             end
@@ -11318,12 +11379,19 @@ local function process_request()
                     if request then request_id = request.id end
                     if request and (request.func or request.calls) then
                     local response
-                    if type(request.undo) == "string" and request.undo ~= "" then
+                    local wrong_project = nil
+                    if type(request.project) == "string" then
+                        local check = DSL_FUNCTIONS.CheckProject(request.project)
+                        if not check.ok then wrong_project = check end
+                    end
+                    if not wrong_project and type(request.undo) == "string" and request.undo ~= "" then
                         undo_label = request.undo
                         reaper.Undo_BeginBlock()
                     end
                     
-                    if type(request.calls) == "table" then
+                    if wrong_project then
+                        response = wrong_project
+                    elseif type(request.calls) == "table" then
                         response = {ok = true, results = as_array({})}
                         for n, call in ipairs(request.calls) do
                             local result = dispatch_call(call.func, call.args or {})
@@ -11388,6 +11456,9 @@ local beat_at = 0
     local HP_BAND, LP_BAND, HP_TYPE, LP_TYPE = 4, 3, 4, 3
     local SWEEP_POINTS = 8
     local TOGGLE_TAKE_VOLUME_ENVELOPE = 40693
+    local HOP_S, LOUD_S, LINE_S, LAST_S = 0.002, 0.05, 1.0, 0.25
+    local PRINT_MARGIN_S, EDGE_FADE_S = 0.3, 0.005
+    local COMB_S, COMB_BASE, COMB_SPAN = 0.0317, 0.7, 0.28
 
     local function amp_of(db)
         if not finite(db) then return 0 end
@@ -11398,80 +11469,122 @@ local beat_at = 0
         return math.floor(reaper.GetMediaTrackInfo_Value(track, "IP_TRACKNUMBER")) - 1
     end
 
-    local function new_track(at, name, main_send)
-        reaper.InsertTrackAtIndex(at, true)
-        local track = reaper.GetTrack(0, at)
-        reaper.GetSetMediaTrackInfo_String(track, "P_NAME", name, true)
-        reaper.SetMediaTrackInfo_Value(track, "B_MAINSEND", main_send and 1 or 0)
-        return track
+    local function wav_levels(path)
+        local f = io.open(path, "rb")
+        if not f then return nil, "Could not read " .. tostring(path) end
+        local data = f:read("a")
+        f:close()
+        if #data < 12 or data:sub(9, 12) ~= "WAVE" then return nil, "Not a WAV file: " .. tostring(path) end
+        local at, kind, channels, rate, bits, first, size = 13, nil, nil, nil, nil, nil, nil
+        while at + 8 <= #data do
+            local id, len = data:sub(at, at + 3), string.unpack("<I4", data, at + 4)
+            if id == "fmt " then
+                kind, channels, rate = string.unpack("<I2I2I4", data, at + 8)
+                bits = string.unpack("<I2", data, at + 22)
+                if kind == 0xFFFE then kind = string.unpack("<I2", data, at + 32) end
+            elseif id == "data" then
+                first, size = at + 8, math.min(len, #data - at - 7)
+                break
+            end
+            at = at + 8 + len + len % 2
+        end
+        local code = kind == 3 and ({[32] = "f", [64] = "d"})[bits] or kind == 1 and ({[16] = "i2", [24] = "i3", [32] = "i4"})[bits]
+        if not first or not code then return nil, "REAPER wrote a WAV this tool cannot read: " .. tostring(path) end
+        local scale = kind == 3 and 1 or 2 ^ (1 - bits)
+        local frames = math.floor(rate * HOP_S + 0.5)
+        local values = frames * channels
+        local step = values * bits // 8
+        local pattern = "<" .. code:rep(values)
+        local lv = {n = size // step, hop = frames / rate, peak = {}, sum = {[0] = 0}}
+        for i = 1, lv.n do
+            local v = {string.unpack(pattern, data, first + (i - 1) * step)}
+            local top, energy = 0, 0
+            for k = 1, values do
+                local x = v[k] * scale
+                energy = energy + x * x
+                if x < 0 then x = -x end
+                if x > top then top = x end
+            end
+            lv.peak[i] = top
+            lv.sum[i] = lv.sum[i - 1] + energy / values
+        end
+        return lv
     end
 
-    local function word_starts(track_index, asked, s)
-        local found = DSL_FUNCTIONS.FindSilence(track_index, -1, s.threshold_db, s.min_silence_s)
-        if not found.ok then return nil, found.error end
-        local track = reaper.GetTrack(0, track_index)
-        local candidates = {}
-        for _, q in ipairs(found.silences) do
-            if not q.at_item_end then candidates[#candidates + 1] = q["end"] end
+    local function hops(lv, seconds) return math.floor(seconds / lv.hop + 0.5) end
+
+    local function level(lv, from, count)
+        local a, b = math.max(0, from), math.min(lv.n, from + count)
+        if b <= a then return -math.huge end
+        local mean = (lv.sum[b] - lv.sum[a]) / (b - a)
+        return mean > 1e-15 and 10 * math.log(mean, 10) or -math.huge
+    end
+
+    local function loudest(lv, from, to, count)
+        local best, where = -math.huge, from
+        for i = from, math.max(from, to) do
+            local db = level(lv, i, count)
+            if db > best then best, where = db, i end
         end
-        for i = 0, reaper.CountTrackMediaItems(track) - 1 do
-            candidates[#candidates + 1] = reaper.GetMediaItemInfo_Value(reaper.GetTrackMediaItem(track, i), "D_POSITION")
-        end
-        table.sort(candidates)
-        local starts = {}
-        for k, t in ipairs(asked) do
-            local best
-            for _, c in ipairs(candidates) do
-                if c >= t - s.snap_s and c <= t + s.snap_s and (not best or math.abs(c - t) < math.abs(best - t)) then
-                    best = c
+        return best, where
+    end
+
+    local function find_word(lv, start, asked, s)
+        local line = hops(lv, LINE_S)
+        local lo = math.max(0, hops(lv, asked - s.snap_s - start))
+        local hi = math.min(lv.n - 1, hops(lv, asked + s.snap_s - start))
+        local voice = loudest(lv, lo, math.min(hi, lv.n - line), line)
+        if voice == -math.huge then return nil end
+        local limit = amp_of(s.threshold_db or voice - s.quiet_db)
+        local gap, short = hops(lv, s.min_silence_s), hops(lv, LOUD_S)
+        local best, best_gap, last_end = nil, -1, 0
+        local i = 0
+        while i < lv.n do
+            if lv.peak[i + 1] > limit then
+                local from, last = i, i
+                while i < lv.n and i - last <= gap do
+                    if lv.peak[i + 1] > limit then last = i end
+                    i = i + 1
                 end
-            end
-            if not best then
-                return nil, "No word starts within " .. s.snap_s .. " s of " .. tostring(t) .. " s (word " .. k
-                    .. "); give the time the line starts singing"
-            end
-            starts[k] = best
-        end
-        return starts
-    end
-
-    local function vocal_take_at(track, t)
-        for i = 0, reaper.CountTrackMediaItems(track) - 1 do
-            local item = reaper.GetTrackMediaItem(track, i)
-            local pos = reaper.GetMediaItemInfo_Value(item, "D_POSITION")
-            local len = reaper.GetMediaItemInfo_Value(item, "D_LENGTH")
-            if t >= pos and t < pos + len then
-                local take = reaper.GetActiveTake(item)
-                if take and not reaper.TakeIsMIDI(take) then return item, take, pos, len end
+                if loudest(lv, from, last + 1 - short, short) >= voice + s.opening_db then
+                    if from >= lo and from <= hi and from - last_end > best_gap then best, best_gap = from, from - last_end end
+                    last_end = last + 1
+                end
+                i = last + 1
+            else
+                i = i + 1
             end
         end
+        if not best then return nil end
+        local phrase = hops(lv, s.phrase_s)
+        local _, body = loudest(lv, best, best + hops(lv, s.search_s), phrase)
+        return {word = start + best * lv.hop, body = body * lv.hop, voice_db = level(lv, best, line)}
     end
 
-    local function source_file(take)
-        local src = reaper.GetMediaItemTake_Source(take)
-        local parent = reaper.GetMediaSourceParent(src)
-        while parent do
-            src = parent
-            parent = reaper.GetMediaSourceParent(src)
-        end
-        return reaper.GetMediaSourceFileName(src, "")
-    end
-
-    local function add_item(track, file, position, length, offset, rate, volume)
+    local function add_item(track, file, position, length, offset, fade_in, fade_out)
         local item = reaper.AddMediaItemToTrack(track)
         local take = reaper.AddTakeToMediaItem(item)
         reaper.SetMediaItemTake_Source(take, reaper.PCM_Source_CreateFromFile(file))
-        reaper.SetMediaItemInfo_Value(item, "D_POSITION", position)
-        reaper.SetMediaItemInfo_Value(item, "D_LENGTH", length)
-        reaper.SetMediaItemInfo_Value(item, "D_FADEINLEN", 0)
-        reaper.SetMediaItemInfo_Value(item, "D_FADEOUTLEN", 0)
-        reaper.SetMediaItemInfo_Value(item, "D_FADEINLEN_AUTO", 0)
-        reaper.SetMediaItemInfo_Value(item, "D_FADEOUTLEN_AUTO", 0)
+        for key, value in pairs({D_POSITION = position, D_LENGTH = length, D_FADEINLEN = 0, D_FADEOUTLEN = 0,
+                                 D_FADEINLEN_AUTO = 0, D_FADEOUTLEN_AUTO = 0, B_LOOPSRC = 0}) do
+            reaper.SetMediaItemInfo_Value(item, key, value)
+        end
         reaper.SetMediaItemTakeInfo_Value(take, "D_STARTOFFS", offset)
-        reaper.SetMediaItemTakeInfo_Value(take, "D_PLAYRATE", rate or 1)
-        reaper.SetMediaItemTakeInfo_Value(take, "D_VOL", volume or 1)
-        reaper.UpdateItemInProject(item)
-        return item, take
+        return item, function()
+            reaper.SetMediaItemInfo_Value(item, "D_FADEINLEN", fade_in or 0)
+            reaper.SetMediaItemInfo_Value(item, "D_FADEOUTLEN", fade_out or 0)
+            reaper.UpdateItemInProject(item)
+        end
+    end
+
+    local function reverse(track, items)
+        local wanted, indices = {}, {}
+        for _, item in ipairs(items) do wanted[item] = true end
+        for i = 0, reaper.CountTrackMediaItems(track) - 1 do
+            if wanted[reaper.GetTrackMediaItem(track, i)] then indices[#indices + 1] = i end
+        end
+        local r = DSL_FUNCTIONS.ReverseItems(track_index_of(track), indices, true)
+        if not r.ok then error({say = "Reversing the audio failed: " .. tostring(r.error)}) end
     end
 
     local function with_only_selected(items, fn)
@@ -11498,9 +11611,18 @@ local beat_at = 0
         reaper.InsertEnvelopePoint(env, time, value, 0, 0, false, true)
     end
 
-    local function rms_of(track_index, from, to, audible_db)
-        local m = DSL_FUNCTIONS.MeasureSpectrum(track_index, -1, from, to, audible_db)
-        if m and m.ok and finite(m.rms_dbfs) then return m.rms_dbfs end
+    local function shape_item(item, length, points)
+        local take = reaper.GetActiveTake(item)
+        local env = reaper.GetTakeEnvelopeByName(take, "Volume")
+        if not env then
+            with_only_selected({item}, function() reaper.Main_OnCommand(TOGGLE_TAKE_VOLUME_ENVELOPE, 0) end)
+            env = reaper.GetTakeEnvelopeByName(take, "Volume")
+        end
+        if not env then error({say = "REAPER did not create the swell's volume envelope"}) end
+        reaper.DeleteEnvelopePointRange(env, -1, length + 1)
+        local mode = reaper.GetEnvelopeScalingMode(env)
+        for _, p in ipairs(points) do point(env, p[1], reaper.ScaleToEnvelopeMode(mode, amp_of(p[2]))) end
+        reaper.Envelope_SortPoints(env)
     end
 
     local function check_settings(s)
@@ -11509,124 +11631,186 @@ local beat_at = 0
         for k, t in ipairs(s.words) do
             if not finite(t) or t < 0 then return "words[" .. k .. "] must be a time in seconds, 0 or later" end
         end
-        for _, key in ipairs({"lead_in_s", "phrase_s", "length_s", "phrase_fade_s", "snap_s", "min_silence_s",
-                              "center_fall_s", "lowpass_curve"}) do
+        for _, key in ipairs({"phrase_s", "phrase_fade_s", "snap_s", "min_silence_s", "center_fall_s", "lowpass_curve",
+                              "search_s", "rise_db", "quiet_db"}) do
             if not finite(s[key]) or s[key] <= 0 then return key .. " must be a positive number" end
         end
-        for _, key in ipairs({"threshold_db", "room_size", "dampening", "highpass_hz", "lowpass_from_hz",
-                              "lowpass_to_hz", "center_db", "level_db"}) do
+        for _, key in ipairs({"lead_in_s", "length_s"}) do
+            if s[key] ~= nil and (not finite(s[key]) or s[key] <= 0) then return key .. " must be a positive number" end
+        end
+        for _, key in ipairs({"dampening", "highpass_hz", "lowpass_from_hz", "lowpass_to_hz", "center_db", "level_db",
+                              "opening_db"}) do
             if not finite(s[key]) then return key .. " must be a number" end
         end
-        if s.lead_in_s >= s.length_s then return "lead_in_s must be shorter than length_s" end
-        if type(s.handoff) ~= "table" or #s.handoff == 0 then return "handoff must list [seconds, dB] points" end
-        for k, p in ipairs(s.handoff) do
+        for _, key in ipairs({"threshold_db", "room_size", "fade_in_s"}) do
+            if s[key] ~= nil and not finite(s[key]) then return key .. " must be a number" end
+        end
+        if s.lead_in_s and s.length_s and s.lead_in_s >= s.length_s then return "lead_in_s must be shorter than length_s" end
+        local listed = s.handoff or s.handoff_shape
+        if type(listed) ~= "table" or #listed == 0 then return "handoff must list [seconds, dB] points" end
+        for k, p in ipairs(listed) do
             if type(p) ~= "table" or not finite(p[1]) or not (finite(p[2]) or p[2] == nil) then
                 return "handoff[" .. k .. "] must be [seconds after the word, dB]"
             end
-            if s.lead_in_s + p[1] < 0 or s.lead_in_s + p[1] > s.length_s then
+            if s.handoff and s.lead_in_s and (p[1] < -s.lead_in_s or s.length_s and p[1] > s.length_s - s.lead_in_s) then
                 return "handoff[" .. k .. "] falls outside the swell"
             end
         end
     end
 
-    function DSL_FUNCTIONS.AddReverseReverb(s)
-        local problem = check_settings(s)
-        if problem then return {ok = false, error = problem} end
-        local vocal = whole(s.track_index) and s.track_index >= 0 and reaper.GetTrack(0, s.track_index) or nil
-        if not vocal then return {ok = false, error = "Track not found at index " .. tostring(s.track_index)} end
-        local folder = s.folder
-        if type(folder) ~= "string" or folder == "" then folder = reaper.GetProjectPath("") end
+    local function bar_at(t)
+        local _, bar = reaper.TimeMap2_timeToBeats(0, t)
+        return reaper.TimeMap2_beatsToTime(0, 0, bar + 1) - reaper.TimeMap2_beatsToTime(0, 0, bar)
+    end
 
+    local function handoff_points(s, lead)
+        local points = {}
+        for k, p in ipairs(s.handoff or s.handoff_shape) do
+            points[k] = {s.handoff and p[1] or p[1] * lead, p[2]}
+        end
+        table.sort(points, function(a, b) return a[1] < b[1] end)
+        return points
+    end
+
+    local function split_handoff(points)
+        local before, after = {}, {}
+        local join
+        for k, p in ipairs(points) do
+            local q = points[k + 1]
+            if p[1] <= 0 and (not q or q[1] > 0) then
+                local from = finite(p[2]) and p[2] or -150
+                local to = q and (finite(q[2]) and q[2] or -150) or from
+                join = q and p[1] < 0 and from + (to - from) * (0 - p[1]) / (q[1] - p[1]) or p[2]
+            end
+            if p[1] < 0 then before[#before + 1] = p elseif p[1] > 0 then after[#after + 1] = p end
+        end
+        if #before == 0 and points[1][1] > 0 then join = points[1][2] end
+        table.insert(after, 1, {0, join})
+        return before, after, join
+    end
+
+    local function build(s, vocal, folder, made)
         local asked = {}
         for k, t in ipairs(s.words) do asked[k] = t end
         table.sort(asked)
-        local starts, err = word_starts(s.track_index, asked, s)
-        if not starts then return {ok = false, error = err} end
-        for k = 2, #starts do
-            if starts[k] - starts[k - 1] < s.length_s then
-                return {ok = false, error = "Words at " .. round_to(starts[k - 1], 3) .. " s and " .. round_to(starts[k], 3)
-                    .. " s are closer than length_s (" .. s.length_s .. " s); their swells would overlap"}
-            end
+        local lead = s.lead_in_s or bar_at(asked[1])
+        local points = handoff_points(s, lead)
+        local tail = s.length_s and s.length_s - lead or points[#points][1]
+        if tail <= 0 then error({say = "length_s must be longer than the lead-in (" .. round_to(lead, 3) .. " s)"}) end
+        for k, p in ipairs(points) do
+            if p[1] < -lead or p[1] > tail + 1e-9 then error({say = "handoff[" .. k .. "] falls outside the swell"}) end
         end
-        local phrases = {}
-        for k, w in ipairs(starts) do
-            local item, take, pos, len = vocal_take_at(vocal, w)
-            if not item then return {ok = false, error = "No audio item on the vocal track at " .. round_to(w, 3) .. " s"} end
-            local rate = reaper.GetMediaItemTakeInfo_Value(take, "D_PLAYRATE")
-            phrases[k] = {
-                word = w, file = source_file(take), rate = rate,
-                offset = reaper.GetMediaItemTakeInfo_Value(take, "D_STARTOFFS") + (w - pos) * rate,
-                length = math.min(s.phrase_s, pos + len - w),
-                volume = reaper.GetMediaItemTakeInfo_Value(take, "D_VOL"),
-            }
-            if not phrases[k].file or phrases[k].file == "" then
-                return {ok = false, error = "The vocal item at " .. round_to(w, 3) .. " s has no audio file to read"}
+        local before, after, join = split_handoff(points)
+        local stamp = os.date("%Y%m%d-%H%M%S")
+
+        local function print_track(track, name, from, to, what)
+            local r = DSL_FUNCTIONS.RenderStems({tracks = {track_index_of(track)}, folder = folder, pattern = name,
+                start_time = from, end_time = to, skip_postprocessing = true})
+            for _, stem in ipairs(r.stems or {}) do made.files[#made.files + 1] = stem.file end
+            if not r.ok or not r.stems or not r.stems[1] then
+                error({say = "Rendering " .. what .. " failed: " .. tostring(r.error)})
+            end
+            return r.stems[1].file, r.stems[1].silent
+        end
+        local function levels_of(file)
+            local lv, err = wav_levels(file)
+            if not lv then error({say = err}) end
+            return lv
+        end
+
+        local lines = {}
+        for k, t in ipairs(asked) do
+            local from = math.max(0, t - s.snap_s - PRINT_MARGIN_S)
+            local to = t + s.snap_s + s.search_s + s.phrase_s + LINE_S
+            local file, silent = print_track(vocal, s.voice_name .. " " .. stamp .. " " .. k, from, to, "the track")
+            if silent then
+                error({say = "The track plays nothing around " .. round_to(t, 3)
+                    .. " s. Check that it is not muted, that no other track is soloed, and the time"})
+            end
+            local line = find_word(levels_of(file), from, t, s)
+            if not line then
+                error({say = "No word starts within " .. s.snap_s .. " s of " .. tostring(t) .. " s (word " .. k
+                    .. "); give the time the line starts singing"})
+            end
+            line.asked, line.from, line.voice_file, line.rise = t, from, file, math.min(lead, line.word)
+            lines[k] = line
+            local last = lines[k - 1]
+            if last and line.word - last.word < lead + tail then
+                error({say = "Words at " .. round_to(last.word, 3) .. " s and " .. round_to(line.word, 3) .. " s are closer than the swell is long ("
+                    .. round_to(lead + tail, 3) .. " s); their swells would overlap. A shorter lead_in_s makes room"})
             end
         end
 
-        local source = new_track(s.track_index + 1, s.source_name, false)
-        local source_index = track_index_of(source)
-        for _, p in ipairs(phrases) do
-            add_item(source, p.file, p.word, p.length, p.offset, p.rate, p.volume)
-        end
-        local indices = {}
-        for i = 0, reaper.CountTrackMediaItems(source) - 1 do indices[#indices + 1] = i end
-        local reversed = DSL_FUNCTIONS.ReverseItems(source_index, indices, true)
-        if not reversed.ok then return {ok = false, error = "Reversing the phrases failed: " .. tostring(reversed.error)} end
-        for i = 0, reaper.CountTrackMediaItems(source) - 1 do
-            reaper.SetMediaItemInfo_Value(reaper.GetTrackMediaItem(source, i), "D_FADEINLEN", s.phrase_fade_s)
+        local function new_track(after_track, name, main_send)
+            local at = track_index_of(after_track) + 1
+            reaper.InsertTrackAtIndex(at, true)
+            local track = reaper.GetTrack(0, at)
+            made.tracks[#made.tracks + 1] = track
+            reaper.GetSetMediaTrackInfo_String(track, "P_NAME", name, true)
+            reaper.SetMediaTrackInfo_Value(track, "B_MAINSEND", main_send and 1 or 0)
+            local depth = reaper.GetMediaTrackInfo_Value(after_track, "I_FOLDERDEPTH")
+            if depth < 0 then
+                made.depths[#made.depths + 1] = {after_track, depth}
+                reaper.SetMediaTrackInfo_Value(after_track, "I_FOLDERDEPTH", 0)
+                reaper.SetMediaTrackInfo_Value(track, "I_FOLDERDEPTH", depth)
+            end
+            return track
         end
 
+        local source = new_track(vocal, s.source_name, false)
+        local phrases, finish = {}, {}
+        for k, line in ipairs(lines) do
+            phrases[k], finish[k] = add_item(source, line.voice_file, line.word, s.phrase_s, line.body, s.phrase_fade_s, EDGE_FADE_S)
+        end
+        reverse(source, phrases)
+        for _, fn in ipairs(finish) do fn() end
+
+        local feedback = 10 ^ (-(s.rise_db / lead) * COMB_S / 20)
+        local room = s.room_size or math.max(0, math.min(100, 100 * (feedback - COMB_BASE) / COMB_SPAN))
         local verb = reaper.TrackFX_AddByName(source, "ReaVerbate", false, -1)
-        if verb < 0 then return {ok = false, error = "REAPER could not add ReaVerbate"} end
+        if verb < 0 then error({say = "REAPER could not add ReaVerbate"}) end
         reaper.TrackFX_SetPresetByIndex(source, verb, -2)
-        for _, set in ipairs({{0, "0 dB"}, {1, "-inf dB"}, {2, s.room_size}, {3, s.dampening}, {7, s.highpass_hz}}) do
-            local r = DSL_FUNCTIONS.SetFXParam(source_index, verb, -1, -1, set[1], set[2])
-            if not r.ok then return {ok = false, error = "Setting ReaVerbate failed: " .. tostring(r.error)} end
+        for _, set in ipairs({{0, "0 dB"}, {1, "-inf dB"}, {2, room}, {3, s.dampening}, {7, s.highpass_hz}}) do
+            local r = DSL_FUNCTIONS.SetFXParam(track_index_of(source), verb, -1, -1, set[1], set[2])
+            if not r.ok then error({say = "Setting ReaVerbate failed: " .. tostring(r.error)}) end
+        end
+        for k, line in ipairs(lines) do
+            local silent
+            line.file, silent = print_track(source, s.source_name .. " " .. stamp .. " " .. k, line.word,
+                line.word + s.phrase_s + math.max(lead, tail) + PRINT_MARGIN_S, "the reverb")
+            if silent then error({say = "The reverb render is silent: " .. tostring(line.file)}) end
         end
 
-        local first, last = starts[1], starts[#starts]
-        local pattern = s.source_name .. " " .. os.date("%Y%m%d-%H%M%S")
-        local render = DSL_FUNCTIONS.RenderStems({tracks = {source_index}, folder = folder, pattern = pattern,
-            start_time = first, end_time = last + s.length_s, skip_postprocessing = true})
-        if not render.ok or not render.stems or not render.stems[1] then
-            return {ok = false, error = "Rendering the reverb failed: " .. tostring(render.error)}
+        local swell = new_track(source, s.track_name, true)
+        local fade = s.fade_in_s or lead / 4
+        local rises = {}
+        finish = {}
+        for k, line in ipairs(lines) do
+            line.rise_item, finish[#finish + 1] = add_item(swell, line.file, line.word - line.rise, line.rise, s.phrase_s,
+                math.min(fade, line.rise), 0)
+            rises[k] = line.rise_item
         end
-        local file = render.stems[1].file
-        if render.stems[1].silent then return {ok = false, error = "The reverb render is silent: " .. tostring(file)} end
+        reverse(swell, rises)
+        for _, line in ipairs(lines) do
+            line.tail_item, finish[#finish + 1] = add_item(swell, line.file, line.word, tail, s.phrase_s, 0, math.min(EDGE_FADE_S, tail))
+        end
+        for _, fn in ipairs(finish) do fn() end
+        for _, line in ipairs(lines) do
+            if #before > 0 then
+                local list = {}
+                for i, p in ipairs(before) do list[i] = {line.rise + p[1], p[2]} end
+                list[#list + 1] = {line.rise, join}
+                shape_item(line.rise_item, line.rise, list)
+            end
+            shape_item(line.tail_item, tail, after)
+        end
 
-        local swell = new_track(source_index + 1, s.track_name, true)
         local swell_index = track_index_of(swell)
-        local items = {}
-        for k, w in ipairs(starts) do
-            items[k] = add_item(swell, file, w - s.lead_in_s, s.length_s, w - first, 1, 1)
-        end
-        local all = {}
-        for i = 0, reaper.CountTrackMediaItems(swell) - 1 do all[#all + 1] = i end
-        reversed = DSL_FUNCTIONS.ReverseItems(swell_index, all, true)
-        if not reversed.ok then return {ok = false, error = "Reversing the swells failed: " .. tostring(reversed.error)} end
-
-        for _, item in ipairs(items) do
-            local take = reaper.GetActiveTake(item)
-            local env = reaper.GetTakeEnvelopeByName(take, "Volume")
-            if not env then
-                with_only_selected({item}, function() reaper.Main_OnCommand(TOGGLE_TAKE_VOLUME_ENVELOPE, 0) end)
-                env = reaper.GetTakeEnvelopeByName(take, "Volume")
-            end
-            if not env then return {ok = false, error = "REAPER did not create the swell's volume envelope"} end
-            reaper.DeleteEnvelopePointRange(env, -1, s.length_s + 1)
-            local mode = reaper.GetEnvelopeScalingMode(env)
-            for _, p in ipairs(s.handoff) do
-                point(env, s.lead_in_s + p[1], reaper.ScaleToEnvelopeMode(mode, amp_of(p[2])))
-            end
-            reaper.Envelope_SortPoints(env)
-        end
-
         local eq = reaper.TrackFX_AddByName(swell, "ReaEQ", false, -1)
         reaper.TrackFX_SetPresetByIndex(swell, eq, -2)
         local hp = DSL_FUNCTIONS.SetEQBandType(swell_index, eq, HP_BAND, HP_TYPE, true)
         local lp = DSL_FUNCTIONS.SetEQBandType(swell_index, eq, LP_BAND, LP_TYPE, true)
-        if not (hp.ok and lp.ok) then return {ok = false, error = "Setting up ReaEQ failed: " .. tostring(hp.error or lp.error)} end
+        if not (hp.ok and lp.ok) then error({say = "Setting up ReaEQ failed: " .. tostring(hp.error or lp.error)}) end
         reaper.TrackFX_SetEQParam(swell, eq, hp.bandtype, hp.bandidx, 0, s.highpass_hz, false)
         local lp_param = LP_BAND * 3
         local function lp_value(hz)
@@ -11638,84 +11822,341 @@ local beat_at = 0
         local lp_env = reaper.GetFXEnvelope(swell, eq, lp_param, true)
         reaper.DeleteEnvelopePointRange(lp_env, -1, math.huge)
         local from_log, to_log = math.log(s.lowpass_from_hz), math.log(s.lowpass_to_hz)
-        for _, w in ipairs(starts) do
+        for _, line in ipairs(lines) do
             for k = 0, SWEEP_POINTS do
                 local u = k / SWEEP_POINTS
                 local hz = math.exp(from_log + (to_log - from_log) * u ^ s.lowpass_curve)
-                point(lp_env, w - s.lead_in_s + s.lead_in_s * u, lp_value(hz))
+                point(lp_env, line.word - line.rise * (1 - u), lp_value(hz))
             end
-            point(lp_env, w + s.length_s - s.lead_in_s, lp_value(s.lowpass_to_hz))
+            point(lp_env, line.word + tail, lp_value(s.lowpass_to_hz))
         end
         reaper.Envelope_SortPoints(lp_env)
 
         local enc = reaper.TrackFX_AddByName(swell, "JS: Mid/Side Encoder", false, -1)
         local dec = reaper.TrackFX_AddByName(swell, "JS: Mid/Side Decoder", false, -1)
-        if enc < 0 or dec < 0 then return {ok = false, error = "REAPER could not add its Mid/Side Encoder and Decoder"} end
+        if enc < 0 or dec < 0 then error({say = "REAPER could not add its Mid/Side Encoder and Decoder"}) end
         local center = reaper.GetFXEnvelope(swell, dec, 0, true)
         reaper.DeleteEnvelopePointRange(center, -1, math.huge)
         local function center_value(db)
             return raw_value(swell, dec, 0, function() reaper.TrackFX_SetParam(swell, dec, 0, db) end)
         end
         local open, dropped = center_value(0), center_value(s.center_db)
-        for _, w in ipairs(starts) do
-            point(center, w - s.lead_in_s, open)
-            point(center, w, open)
-            point(center, w + s.center_fall_s, dropped)
-            point(center, w + s.length_s - s.lead_in_s, dropped)
+        for _, line in ipairs(lines) do
+            point(center, line.word - line.rise, open)
+            point(center, line.word, open)
+            point(center, line.word + math.min(s.center_fall_s, tail), dropped)
+            point(center, line.word + tail, dropped)
         end
         reaper.Envelope_SortPoints(center)
 
-        local diffs = {}
-        for _, w in ipairs(starts) do
-            local voice = rms_of(s.track_index, w + 0.05, w + 0.4, s.audible_db)
-            local before = rms_of(swell_index, w - 0.25, w, s.audible_db)
-            if voice and before then diffs[#diffs + 1] = voice + s.level_db - before end
-        end
-        local gain_db = 0
-        if #diffs > 0 then
-            local sum = 0
-            for _, d in ipairs(diffs) do sum = sum + d end
-            gain_db = sum / #diffs
-            reaper.SetMediaTrackInfo_Value(swell, "D_VOL", amp_of(gain_db))
-        end
-
-        local checks = as_array({})
-        for _, w in ipairs(starts) do
-            local voice = rms_of(s.track_index, w + 0.05, w + 0.4, s.audible_db)
-            local before = rms_of(swell_index, w - 0.25, w, s.audible_db)
-            local after = rms_of(swell_index, w + 0.12, w + 0.4, s.audible_db)
-            local gone = rms_of(swell_index, w + s.length_s - s.lead_in_s, w + s.length_s - s.lead_in_s + 0.2, s.audible_db)
-            checks[#checks + 1] = {
-                word = round_to(w, 3),
-                swell_under_voice_db = voice and before and round_to(before - voice, 1) or nil,
-                drop_after_word_db = before and after and round_to(after - before, 1) or nil,
-                silent_after = gone == nil,
+        local words, checks, files, wrong = as_array({}), as_array({}), as_array({}), {}
+        for k, line in ipairs(lines) do
+            local start = line.word - line.rise
+            local file = print_track(swell, s.track_name .. " check " .. stamp .. " " .. k, start, line.word + tail + LAST_S, "the swell")
+            local lv = levels_of(file)
+            table.remove(made.files)
+            os.remove(file)
+            local at, last, short = hops(lv, line.rise), hops(lv, math.min(LAST_S, line.rise / 2)), hops(lv, LOUD_S)
+            local ending = level(lv, at - last, last)
+            if ending == -math.huge then error({say = "The swell into the word at " .. round_to(line.word, 3) .. " s came out silent"}) end
+            local gain = line.voice_db + s.level_db - ending
+            for _, item in ipairs({line.rise_item, line.tail_item}) do
+                reaper.SetMediaItemInfo_Value(item, "D_VOL", amp_of(gain))
+                reaper.UpdateItemInProject(item)
+            end
+            local _, top = loudest(lv, 0, lv.n - short, short)
+            local early = level(lv, 0, hops(lv, line.rise / 2))
+            local under = level(lv, at + hops(lv, tail / 5), hops(lv, tail / 2))
+            local gone = level(lv, at + hops(lv, tail) + 2, hops(lv, LAST_S)) + gain
+            local peak_s = (top + short / 2 - at) * lv.hop
+            words[k] = {asked = line.asked, word_start = round_to(line.word, 3), made_from = round_to(line.from + line.body, 3)}
+            checks[k] = {
+                word = round_to(line.word, 3), gain_db = round_to(gain, 1), swell_under_voice_db = round_to(ending + gain - line.voice_db, 1),
+                rise_db = finite(early) and round_to(ending - early, 1) or nil, loudest_s = round_to(peak_s, 3),
+                drop_after_word_db = finite(under) and round_to(under - ending, 1) or nil, silent_after = gone < s.audible_db,
             }
+            files[k] = line.file
+            if finite(early) and ending - early < 3 then wrong[#wrong + 1] = "the swell at " .. words[k].word_start .. " s hardly rises" end
+            if math.abs(peak_s) > s.phrase_s then
+                wrong[#wrong + 1] = "the swell at " .. words[k].word_start .. " s is loudest " .. round_to(peak_s, 2) .. " s from the word"
+            end
         end
-
         reaper.UpdateArrange()
-        local words = as_array({})
-        for k, w in ipairs(starts) do words[k] = {asked = asked[k], word_start = round_to(w, 3)} end
-        local result = {ok = true, words = words, source_track_index = track_index_of(source),
-            track_index = track_index_of(swell), file = file, level_db = round_to(gain_db, 1), checks = checks}
-        if #diffs == 0 then
-            result.note = "The vocal or the swell could not be measured, so the swell's level was left at 0 dB."
-        end
+        local result = {ok = true, words = words, source_track_index = track_index_of(source), track_index = track_index_of(swell),
+            file = files[1], files = files, lead_in_s = round_to(lead, 3), length_s = round_to(lead + tail, 3),
+            room_size = round_to(room, 1), checks = checks}
+        if #wrong > 0 then result.note = "Listen to this one: " .. table.concat(wrong, "; ") .. "." end
         return result
+    end
+
+    function DSL_FUNCTIONS.AddReverseReverb(s)
+        local problem = check_settings(s)
+        if problem then return {ok = false, error = problem} end
+        local vocal = whole(s.track_index) and s.track_index >= 0 and reaper.GetTrack(0, s.track_index) or nil
+        if not vocal then return {ok = false, error = "Track not found at index " .. tostring(s.track_index)} end
+        local folder = s.folder
+        if type(folder) ~= "string" or folder == "" then folder = reaper.GetProjectPath("") end
+        local made = {tracks = {}, files = {}, depths = {}}
+        local ok, result = pcall(build, s, vocal, folder, made)
+        if ok then return result end
+        for i = #made.tracks, 1, -1 do
+            if reaper.ValidatePtr2(0, made.tracks[i], "MediaTrack*") then reaper.DeleteTrack(made.tracks[i]) end
+        end
+        for i = #made.depths, 1, -1 do
+            local d = made.depths[i]
+            if reaper.ValidatePtr2(0, d[1], "MediaTrack*") then reaper.SetMediaTrackInfo_Value(d[1], "I_FOLDERDEPTH", d[2]) end
+        end
+        for _, file in ipairs(made.files) do
+            os.remove(file)
+            os.remove(file .. ".reapeaks")
+        end
+        reaper.UpdateArrange()
+        return {ok = false, error = type(result) == "table" and result.say or "Building the swell failed: " .. tostring(result)}
     end
 end)()
 
+-- Open projects and instrument outputs
+
+;(function()
+    local NEW_EMPTY_TAB = 41929
+    local NO_MIDI = 31
+    local MIX_KEYS = {"rms_dbfs", "bands", "centroid_hz", "tilt_db_per_octave", "low_correlation", "correlation",
+                      "side_to_mid_db", "balance_db", "note"}
+
+    local function refuse(text)
+        return {ok = false, error = text}
+    end
+
+    local function open_tabs()
+        local list = {}
+        while true do
+            local proj, path = reaper.EnumProjects(#list, "")
+            if not proj then return list end
+            list[#list + 1] = {proj = proj, path = path or "", index = #list, id = tostring(proj)}
+        end
+    end
+
+    local function front_id()
+        return tostring((reaper.EnumProjects(-1, "")))
+    end
+
+    local function tab_name(path)
+        local name = path:match("([^/\\]+)$") or ""
+        return (name:gsub("%.[Rr][Pp][Pp]$", ""))
+    end
+
+    local function describe(tab)
+        local bpm = reaper.GetProjectTimeSignature2(tab.proj)
+        return {
+            index = tab.index, id = tab.id, name = tab_name(tab.path), path = tab.path, front = tab.id == front_id(),
+            unsaved_changes = reaper.IsProjectDirty(tab.proj) ~= 0,
+            length = round_to(reaper.GetProjectLength(tab.proj), 3), tempo = round_to(bpm, 3),
+            track_count = reaper.CountTracks(tab.proj), changes = reaper.GetProjectStateChangeCount(tab.proj),
+        }
+    end
+
+    local function tab_by_id(id)
+        for _, tab in ipairs(open_tabs()) do
+            if tab.id == id then return tab end
+        end
+    end
+
+    function DSL_FUNCTIONS.ListProjects()
+        local projects = as_array({})
+        for i, tab in ipairs(open_tabs()) do projects[i] = describe(tab) end
+        return {ok = true, projects = projects}
+    end
+
+    function DSL_FUNCTIONS.SwitchProject(id)
+        local tab = tab_by_id(id)
+        if not tab then return refuse("That project is no longer open") end
+        reaper.SelectProjectInstance(tab.proj)
+        if front_id() ~= tab.id then return refuse("REAPER did not bring " .. tab_name(tab.path) .. " to the front") end
+        return {ok = true, project = describe(tab)}
+    end
+
+    function DSL_FUNCTIONS.CheckProject(id)
+        if front_id() == id then return {ok = true} end
+        local _, path = reaper.EnumProjects(-1, "")
+        local wanted = tab_by_id(id)
+        return {ok = false, wrong_project = true, front_project = tab_name(path or ""),
+                wanted_project = wanted and tab_name(wanted.path) or nil, still_open = wanted ~= nil}
+    end
+
+    function DSL_FUNCTIONS.OpenProjectTab(path)
+        if type(path) ~= "string" or not reaper.file_exists(path) then
+            return refuse("No project file at " .. tostring(path))
+        end
+        local function key(p) return (p:gsub("\\", "/"):lower()) end
+        for _, tab in ipairs(open_tabs()) do
+            if key(tab.path) == key(path) then return {ok = true, already_open = true, project = describe(tab)} end
+        end
+        reaper.Main_OnCommand(NEW_EMPTY_TAB, 0)
+        reaper.Main_openProject("noprompt:" .. path)
+        local tab = tab_by_id(front_id())
+        if not tab or key(tab.path) ~= key(path) then return refuse("REAPER did not open " .. path) end
+        return {ok = true, already_open = false, project = describe(tab)}
+    end
+
+    function DSL_FUNCTIONS.MeasureMix(start_t, end_t, audible_db)
+        local m, err = measure_target(-1, -1, start_t, end_t, true, audible_db)
+        if not m then return err end
+        local out = audible.loudness_out(m)
+        if m.analyzer and not out.silent then
+            local spectrum = audible.spectrum_out(m)
+            for _, key in ipairs(MIX_KEYS) do out[key] = spectrum[key] end
+        end
+        return out
+    end
+
+    local function track_index_of(track)
+        return math.floor(reaper.GetMediaTrackInfo_Value(track, "IP_TRACKNUMBER")) - 1
+    end
+
+    local function add_track(at, name, depth)
+        reaper.InsertTrackAtIndex(at, true)
+        local track = reaper.GetTrack(0, at)
+        reaper.GetSetMediaTrackInfo_String(track, "P_NAME", name, true)
+        reaper.SetMediaTrackInfo_Value(track, "I_FOLDERDEPTH", depth)
+        return track
+    end
+
+    local function chosen_outputs(asked, count, prefix)
+        local list, taken = {}, {}
+        for _, o in ipairs(asked or {}) do
+            local first = math.tointeger(o.channel)
+            if not first or first < 1 or first % 2 == 0 then
+                return nil, "Each output's channel is the first of its pair: 1, 3, 5 and so on"
+            end
+            if first + 1 > count then return nil, "The instrument has " .. count .. " outputs, so there is no output " .. first end
+            if taken[first] then return nil, "Output " .. first .. " is listed twice" end
+            taken[first] = true
+            list[#list + 1] = {first = first, name = o.name, named = true}
+        end
+        if #list == 0 then
+            for first = 1, count - 1, 2 do
+                list[#list + 1] = {first = first, name = prefix .. " " .. first .. "/" .. (first + 1)}
+            end
+        end
+        return list
+    end
+
+    function DSL_FUNCTIONS.SplitInstrument(s)
+        local track = reaper.GetTrack(0, s.track_index)
+        if not track then return refuse("Track not found") end
+        local fx = s.fx_index or reaper.TrackFX_GetInstrument(track)
+        if fx < 0 then return refuse("The track has no instrument plugin") end
+        local found, _, outs = reaper.TrackFX_GetIOSize(track, fx)
+        if not found or found < 0 then return refuse("No plugin " .. tostring(fx) .. " on that track") end
+        local count = math.floor(outs / 2) * 2
+        if count < 4 then return refuse("That plugin has only one stereo output, so there is nothing to split") end
+        local depth = math.floor(reaper.GetMediaTrackInfo_Value(track, "I_FOLDERDEPTH"))
+        if depth > 0 then return refuse("The instrument's track is a folder. Move the instrument to a track of its own first") end
+        local _, track_name = reaper.GetSetMediaTrackInfo_String(track, "P_NAME", "", false)
+        if track_name == "" then track_name = "Output" end
+        local outputs, err = chosen_outputs(s.outputs, count, track_name)
+        if not outputs then return refuse(err) end
+
+        local needed = 2
+        for _, o in ipairs(outputs) do needed = math.max(needed, o.first + 1) end
+        local before = math.floor(reaper.GetMediaTrackInfo_Value(track, "I_NCHAN"))
+        if before < needed then
+            reaper.SetMediaTrackInfo_Value(track, "I_NCHAN", needed)
+            if math.floor(reaper.GetMediaTrackInfo_Value(track, "I_NCHAN")) < needed then
+                reaper.SetMediaTrackInfo_Value(track, "I_NCHAN", before)
+                return refuse("REAPER did not give the track " .. needed .. " channels")
+            end
+        end
+
+        local at = s.track_index + 1
+        reaper.SetMediaTrackInfo_Value(track, "I_FOLDERDEPTH", 0)
+        local bus = add_track(at, s.bus_name or (track_name .. " Bus"), 1)
+        for k, o in ipairs(outputs) do
+            o.track = add_track(at + k, o.name, k == #outputs and depth - 1 or 0)
+            local send = reaper.CreateTrackSend(track, o.track)
+            for key, value in pairs({I_SRCCHAN = o.first - 1, I_DSTCHAN = 0, I_SENDMODE = 0, D_VOL = 1, D_PAN = 0,
+                                     B_MUTE = 0, I_MIDIFLAGS = NO_MIDI}) do
+                reaper.SetTrackSendInfo_Value(track, 0, send, key, value)
+            end
+        end
+        reaper.SetMediaTrackInfo_Value(track, "B_MAINSEND", 0)
+
+        local notes, removed = {}, as_array({})
+        if s.measure then
+            local indices = {}
+            for k, o in ipairs(outputs) do indices[k] = track_index_of(o.track) end
+            local levels = DSL_FUNCTIONS.MeasureTracks({tracks = indices, start_time = s.start_time, end_time = s.end_time,
+                                                        spectrum = true, audible_db = s.audible_db})
+            if not levels.ok then
+                notes[#notes + 1] = "The outputs could not be measured: " .. tostring(levels.error)
+            else
+                local sounding = 0
+                for k, o in ipairs(outputs) do
+                    local m = levels.tracks[k]
+                    o.heard = m.sample_peak_dbfs ~= nil and m.sample_peak_dbfs > audible.silent_dbfs
+                    o.integrated_lufs, o.sample_peak_dbfs, o.centroid_hz = m.integrated_lufs, m.sample_peak_dbfs, m.centroid_hz
+                    if o.heard then sounding = sounding + 1 end
+                end
+                if sounding == 0 then
+                    notes[#notes + 1] = "No output made a sound over this range, so every track was kept."
+                else
+                    if sounding == 1 and outputs[1].heard and outputs[1].first == 1 then
+                        notes[#notes + 1] = "The plugin plays everything through outputs 1/2. Give each piece its own output in the plugin's mixer, undo this, then split again."
+                    end
+                    if s.drop_silent then
+                        local kept = {}
+                        for _, o in ipairs(outputs) do
+                            if o.heard or o.named then
+                                kept[#kept + 1] = o
+                            else
+                                removed[#removed + 1] = o.first .. "/" .. (o.first + 1)
+                                reaper.DeleteTrack(o.track)
+                            end
+                        end
+                        outputs = kept
+                        for k, o in ipairs(outputs) do
+                            reaper.SetMediaTrackInfo_Value(o.track, "I_FOLDERDEPTH", k == #outputs and depth - 1 or 0)
+                        end
+                    end
+                end
+            end
+        end
+
+        reaper.TrackList_AdjustWindows(false)
+        reaper.UpdateArrange()
+        local listed = as_array({})
+        for k, o in ipairs(outputs) do
+            local silent = nil
+            if o.heard == false then silent = true end
+            listed[k] = {track_index = track_index_of(o.track), name = o.name, channels = o.first .. "/" .. (o.first + 1),
+                         integrated_lufs = o.integrated_lufs, sample_peak_dbfs = o.sample_peak_dbfs,
+                         centroid_hz = o.centroid_hz, silent = silent}
+        end
+        return {ok = true, instrument_track_index = track_index_of(track), bus_track_index = track_index_of(bus),
+                outputs = listed, silent_outputs_removed = removed, note = #notes > 0 and table.concat(notes, " ") or nil}
+    end
+end)()
+
+local ALIVE = {file = bridge_dir .. "bridge_alive", every_s = 5, at = -math.huge}
+
 local function heartbeat()
     local now = reaper.time_precise()
+    if now - ALIVE.at >= ALIVE.every_s then
+        write_file(ALIVE.file, BRIDGE_VERSION)
+        ALIVE.at = now
+    end
     if now - beat_at >= 0.5 then
         reaper.SetExtState(INSTANCE_SECTION, "heartbeat", tostring(now), false)
         beat_at = now
     end
 end
-heartbeat()
-reaper.atexit(function() reaper.DeleteExtState(INSTANCE_SECTION, "heartbeat", false) end)
-
 ensure_dir()
+heartbeat()
+reaper.atexit(function()
+    reaper.DeleteExtState(INSTANCE_SECTION, "heartbeat", false)
+    os.remove(ALIVE.file)
+end)
+
 log("REAPER MCP Bridge " .. BRIDGE_VERSION .. " (File-based, Full API) started\n")
 log("Bridge directory: " .. bridge_dir .. "\n")
 

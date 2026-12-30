@@ -11,10 +11,12 @@ Author: TwelveTake Studios LLC
 License: MIT
 """
 
-__version__ = "1.17.1"
+__version__ = "1.18.0"
 
 import os
 import asyncio
+import base64
+import contextlib
 import contextvars
 import functools
 import inspect
@@ -23,6 +25,7 @@ import math
 import random
 import re
 import shutil
+import struct
 import sys
 import time
 import uuid
@@ -118,7 +121,7 @@ BRIDGE_DIR = Path(os.getenv("REAPER_BRIDGE_DIR") or default_bridge_dir())
 BRIDGE_DIR_PROBLEM = bridge_dir_problem(BRIDGE_DIR)
 
 def min_bridge_version(platform: str = sys.platform) -> str:
-    return "1.17.0"
+    return "1.18.0"
 
 
 MIN_BRIDGE_VERSION = min_bridge_version()
@@ -145,6 +148,21 @@ try:
         raise ValueError
 except ValueError:
     FX_LOAD_TIMEOUT = 60.0
+
+try:
+    BUSY_TIMEOUT = float(os.getenv("REAPER_BUSY_TIMEOUT", "90.0"))
+    if not math.isfinite(BUSY_TIMEOUT) or BUSY_TIMEOUT < 0:
+        raise ValueError
+except ValueError:
+    BUSY_TIMEOUT = 90.0
+ALIVE_FILE = "bridge_alive"
+
+try:
+    MP3_KBPS = int(os.getenv("REAPER_MP3_KBPS", "320"))
+    if MP3_KBPS not in (64, 80, 96, 112, 128, 160, 192, 224, 256, 320):
+        raise ValueError
+except ValueError:
+    MP3_KBPS = 320
 
 try:
     MEASURE_AUDIBLE_DB = float(os.getenv("REAPER_MEASURE_AUDIBLE_DB", "-60.0"))
@@ -249,6 +267,9 @@ CONVENTIONS (apply to every tool unless its own description says otherwise):
   for beats and dropping selected/muted roughly halves it), or return_notes=False on a
   write you are not reading back. An unrecognized field name is reported in
   `fields_ignored` and changes nothing.
+- Tools work on the project in front in REAPER. With several open (an album's songs), use
+  list_open_projects and switch_project, which also keeps edits from landing in another tab;
+  measure_projects and match_projects compare the songs and bring them to like levels.
 - Markers and regions name a song's sections, with their times, in get_project_summary. Use them
   to mix and master by section (a louder chorus, a drier verse, automation that lands on the
   change). If a song has none, suggest marking its sections, or offer to add the markers.
@@ -318,6 +339,21 @@ def sweep_orphaned_responses(bridge_dir: Path, older_than: Optional[float] = Non
 
 undo_label = contextvars.ContextVar("undo_label", default=None)
 
+_held_project = {"id": None}
+_project_for_call = contextvars.ContextVar("project_for_call", default=None)
+ANY_PROJECT_CALLS = frozenset({"GetBridgeVersion", "ReloadBridge", "ListProjects", "SwitchProject", "OpenProjectTab"})
+NO_UNDO_CALLS = ANY_PROJECT_CALLS | {"MeasureMix"}
+
+
+def _wrong_project_error(response: dict) -> str:
+    front = response.get("front_project") or "an unsaved project"
+    if not response.get("still_open"):
+        return (f"The project this session was working in is no longer open, and {front} is in front in REAPER. "
+                "Nothing was changed. Call switch_project to choose the project to work in.")
+    wanted = response.get("wanted_project") or "an unsaved project"
+    return (f"This session is working in {wanted}, but {front} is in front in REAPER. Nothing was changed. "
+            f"Call switch_project to go back to {wanted}, or to work in {front}.")
+
 _call_locks = {}
 
 
@@ -355,7 +391,27 @@ async def reaper_call_file(func: str, args: list, timeout: float = None, calls: 
     the module global and a bound default would stop seeing it.
     """
     async with _bridge_call_lock():
-        return await _send_and_wait(func, args, timeout, calls)
+        response = await _send_and_wait(func, args, timeout, calls)
+    if isinstance(response, dict) and response.get("wrong_project"):
+        response["error"] = _wrong_project_error(response)
+    return response
+
+
+ALIVE_REFRESH_S = 5.0
+
+
+def reaper_is_busy(asked_at: float) -> bool:
+    """True when REAPER was running the bridge just before asked_at and has been held up since.
+
+    The bridge refreshes ALIVE_FILE while REAPER runs it, after answering what is waiting, and removes it
+    when REAPER closes. A recent file not refreshed since the request means REAPER is saving, loading or
+    finishing other work.
+    """
+    try:
+        refreshed = (BRIDGE_DIR / ALIVE_FILE).stat().st_mtime
+    except OSError:
+        return False
+    return refreshed <= asked_at + 1.0 and time.time() - refreshed < BUSY_TIMEOUT + ALIVE_REFRESH_S
 
 
 async def _send_and_wait(func: str, args: list, timeout: float, calls: list) -> dict:
@@ -374,8 +430,11 @@ async def _send_and_wait(func: str, args: list, timeout: float, calls: list) -> 
     else:
         request = {"calls": calls, "id": request_id}
     undo = undo_label.get()
-    if undo:
+    if undo and func not in NO_UNDO_CALLS:
         request["undo"] = undo
+    project = _project_for_call.get() or _held_project["id"]
+    if project and func not in ANY_PROJECT_CALLS:
+        request["project"] = project
     payload = json.dumps(request, ensure_ascii=False).encode("utf-8")
 
     request_file = None
@@ -434,7 +493,19 @@ async def _send_and_wait(func: str, args: list, timeout: float, calls: list) -> 
         # Wait for response
         start_time = time.time()
         malformed_text, malformed_since = None, 0.0
-        while time.time() - start_time < deadline:
+        busy, give_up_at = False, start_time + deadline
+        while True:
+            now = time.time()
+            waited = now - start_time
+            last_look = False
+            if now >= give_up_at:
+                was_busy, busy = busy, reaper_is_busy(start_time)
+                if busy and waited < deadline + BUSY_TIMEOUT:
+                    pass
+                elif was_busy and not busy:
+                    give_up_at = now + FILE_TIMEOUT
+                else:
+                    last_look = True
             if response_file.exists():
                 response_text = None
                 try:
@@ -443,6 +514,8 @@ async def _send_and_wait(func: str, args: list, timeout: float, calls: list) -> 
                         response_data = json.loads(response_text)
                         answered = response_data.get("id")
                         if answered is not None and answered != request_id:
+                            if last_look:
+                                break
                             await asyncio.sleep(FILE_POLL_INTERVAL)
                             continue
                         try:
@@ -468,6 +541,8 @@ async def _send_and_wait(func: str, args: list, timeout: float, calls: list) -> 
                         malformed_text, malformed_since = response_text, time.time()
                 except OSError:
                     pass
+            if last_look:
+                break
             await asyncio.sleep(FILE_POLL_INTERVAL)
 
         # Timeout
@@ -475,6 +550,20 @@ async def _send_and_wait(func: str, args: list, timeout: float, calls: list) -> 
             request_file.unlink(missing_ok=True)
         except:
             pass
+
+        if busy:
+            return {
+                "ok": False,
+                "error": f"{func}: REAPER is running but has not answered for {waited:.0f}s",
+                "busy": True,
+                "bridge_dir": str(BRIDGE_DIR),
+                "hint": (
+                    "REAPER is busy: saving or loading a large project, finishing earlier work, or waiting on a "
+                    "message on its screen. The bridge is installed and does not need to be set up again. The "
+                    "work may still be done when REAPER is free, so check the result before trying again. "
+                    "REAPER_BUSY_TIMEOUT sets how many extra seconds to wait for a busy REAPER; it defaults to 90."
+                ),
+            }
 
         setting, default = timeout_setting(timeout)
         return {
@@ -763,7 +852,7 @@ async def delete_track(track_index: int) -> dict:
     """
     if track_index == -1:
         return {"ok": False, "error": "Cannot delete master track"}
-    return await reaper_call("DeleteTrack", track_index)
+    return await reaper_call("DeleteTrack", track_index, timeout=max(FILE_TIMEOUT, FX_LOAD_TIMEOUT))
 
 
 @mcp.tool(annotations=ToolAnnotations(destructiveHint=False))
@@ -890,7 +979,8 @@ async def track_fx_get_list(track_index: int) -> dict:
     Returns:
         Object with 'fx' array, one entry per FX with index, name, enabled and offline,
         plus fx_count. 'enabled' is False when the FX is bypassed, and 'oversampling' is
-        its level when on. Normal FX chain only, not input/record FX or master monitoring FX.
+        its level when on. chain_bypassed: only when the track's whole FX chain is switched off, so
+        none of its plugins run. Normal FX chain only, not input/record FX or master monitoring FX.
     """
     return await reaper_call("GetTrackFXList", track_index)
 
@@ -1034,12 +1124,13 @@ def _rpp_tokens(line: str) -> list:
 def parse_rpp_fx(text: str) -> list:
     """Read each track's FX chain out of a saved .RPP project.
 
-    Returns [{"index", "name", "fx": [{"name", "block"}]}], with index -1 for the master.
+    Returns [{"index", "name", "fx": [{"name", "block", "oversampling"}]}], with index -1 for the master.
     "block" is the FX's own lines (BYPASS through WAK), ready for InsertFXFromChunk. Its
     FXID is dropped so REAPER assigns a new one, and its automation envelopes (PARMENV)
     are dropped because their points belong to the other project's timeline.
     """
     tracks, stack, chain_owner, chain_depth = [], [], None, 0
+    oversample = 0
     master = {"index": -1, "name": "MASTER", "fx": []}
     entry, skip_depth = None, None
     for raw in text.splitlines():
@@ -1060,8 +1151,13 @@ def parse_rpp_fx(text: str) -> list:
                 continue
             if depth == chain_depth and not closes:
                 head = _rpp_tokens(line)[0] if line else ""
+                if head == "NEXT_FX_OVERSAMPLE":
+                    level = _rpp_tokens(line)[1:]
+                    oversample = int(level[0]) if level and level[0].isdigit() else 0
+                    continue
                 if head == "BYPASS":
-                    entry = {"name": "", "lines": []}
+                    entry = {"name": "", "lines": [], "oversampling": oversample}
+                    oversample = 0
                 if entry is not None:
                     if head == "<PARMENV":
                         skip_depth = depth
@@ -1074,7 +1170,8 @@ def parse_rpp_fx(text: str) -> list:
                         entry["name"] = toks[1] if len(toks) > 1 else toks[0][1:]
                     if head == "WAK":
                         chain_owner["fx"].append(
-                            {"name": entry["name"], "block": "\n".join(entry["lines"]) + "\n"})
+                            {"name": entry["name"], "block": "\n".join(entry["lines"]) + "\n",
+                             "oversampling": entry["oversampling"]})
                         entry = None
             elif entry is not None:
                 entry["lines"].append(line)
@@ -1125,8 +1222,8 @@ async def import_fx_from_project(
     dest_track_index: int,
     position: int = -1,
 ) -> dict:
-    """Copy an FX with its settings from a saved .RPP into the open project. fx_index -1: whole
-    chain. position -1 appends."""
+    """Copy an FX with its settings and oversampling from a saved .RPP into the open project.
+    fx_index -1: whole chain. position -1 appends."""
     if dest_track_index < -1:
         return {"ok": False, "error": f"dest_track_index must be >= -1 (got {dest_track_index})"}
     tracks, err = _read_rpp_fx(rpp_path)
@@ -1144,11 +1241,12 @@ async def import_fx_from_project(
     timeout = max(FILE_TIMEOUT, FX_LOAD_TIMEOUT * len(chosen))
     if len(chosen) == 1:
         result = await reaper_call("InsertFXFromChunk", dest_track_index, position,
-                                   chosen[0]["block"], timeout=timeout)
+                                   chosen[0]["block"], chosen[0]["oversampling"], timeout=timeout)
         results = [result]
     else:
         result = await reaper_batch(*[
-            ("InsertFXFromChunk", dest_track_index, position + i if position >= 0 else -1, fx["block"])
+            ("InsertFXFromChunk", dest_track_index, position + i if position >= 0 else -1, fx["block"],
+             fx["oversampling"])
             for i, fx in enumerate(chosen)
         ], timeout=timeout)
         results = result.get("results", [])
@@ -1156,7 +1254,8 @@ async def import_fx_from_project(
         if result.get("ok"):
             result["fx_name"] = chosen[0]["name"]
         return result
-    imported = [{"fx_name": fx["name"], "dest_fx_index": r.get("dest_fx_index")}
+    imported = [{"fx_name": fx["name"], "dest_fx_index": r.get("dest_fx_index"),
+                 **({"oversampling": r["oversampling"]} if r.get("oversampling") else {})}
                 for fx, r in zip(chosen, results) if r.get("ok")]
     out = {"ok": bool(result.get("ok")), "imported": imported}
     if not result.get("ok"):
@@ -1171,7 +1270,7 @@ async def track_fx_delete(track_index: int, fx_index: int) -> dict:
     Remove an FX plugin from a track.
 
     """
-    return await reaper_call("TrackFX_Delete", track_index, fx_index)
+    return await reaper_call("TrackFX_Delete", track_index, fx_index, timeout=max(FILE_TIMEOUT, FX_LOAD_TIMEOUT))
 
 
 @mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))
@@ -1197,12 +1296,34 @@ async def track_fx_get_enabled(track_index: int, fx_index: int) -> dict:
 @mcp.tool(annotations=ToolAnnotations(destructiveHint=False))
 async def track_fx_set_enabled(track_index: int, fx_index: int, enabled: bool) -> dict:
     """
-    Enable or disable an FX plugin.
+    Enable or disable an FX plugin, or with fx_index -1 the track's whole FX chain.
 
     Args:
         enabled: True to enable, False to bypass.
     """
+    if fx_index == -1:
+        return await reaper_call("SetMediaTrackInfo_Value", track_index, "I_FXEN", 1 if enabled else 0)
     return await reaper_call("TrackFX_SetEnabled", track_index, fx_index, enabled)
+
+
+@mcp.tool(annotations=ToolAnnotations(destructiveHint=False, idempotentHint=True))
+async def track_fx_set_offline(track_index: int, fx_index: int, offline: bool = True) -> dict:
+    """
+    Take an FX plugin offline, or bring it back. Offline it keeps its place and settings but is
+    unloaded, which frees its memory and CPU: use it on a drum sampler once its outputs are rendered.
+    """
+    if track_index < -1 or fx_index < 0:
+        return {"ok": False, "error": f"track_index must be >= -1 and fx_index >= 0 (got {track_index}, {fx_index})"}
+    result = await reaper_call("TrackFX_SetOffline", track_index, fx_index, offline,
+                               timeout=max(FILE_TIMEOUT, FX_LOAD_TIMEOUT))
+    if not result.get("ok"):
+        return result
+    listed = await reaper_call("GetTrackFXList", track_index)
+    fx = next((f for f in listed.get("fx") or [] if f.get("index") == fx_index), None)
+    if fx is None or bool(fx.get("offline")) != offline:
+        return {"ok": False, "error": f"No plugin {fx_index} on that track" if fx is None else
+                f"REAPER kept {fx.get('name')} {'online' if offline else 'offline'}"}
+    return {"ok": True, "fx_name": fx.get("name"), "offline": offline}
 
 
 @mcp.tool(annotations=ToolAnnotations(destructiveHint=False, idempotentHint=True))
@@ -1325,7 +1446,8 @@ async def take_fx_delete(
     )
     if err:
         return err
-    return await reaper_call("TakeFX_Delete", track_index, item_index, take_index, fx_index)
+    return await reaper_call("TakeFX_Delete", track_index, item_index, take_index, fx_index,
+                             timeout=max(FILE_TIMEOUT, FX_LOAD_TIMEOUT))
 
 
 @mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))
@@ -3555,7 +3677,10 @@ async def create_project() -> dict:
     has no way to name one either. The removed `name` parameter never took effect.
 
     """
-    return await reaper_call("Main_OnCommand", 40023, 0)  # File: New project
+    result = await reaper_call("Main_OnCommand", 40023, 0)
+    if result.get("ok"):
+        await _follow_front_project()
+    return result
 
 
 @mcp.tool(annotations=ToolAnnotations(destructiveHint=True))
@@ -3567,7 +3692,17 @@ async def open_project(path: str) -> dict:
         path: Full path to the .rpp file.
 
     """
-    return await reaper_call("Main_openProject", path)
+    result = await reaper_call("Main_openProject", path)
+    if result.get("ok"):
+        await _follow_front_project()
+    return result
+
+
+def mp3_render_format(kbps: int) -> str:
+    """REAPER's MP3 render setting for a constant bit rate, as RENDER_FORMAT takes it."""
+    constant, best_quality, not_used, stereo_auto = 1, 10, -1, 4
+    return base64.b64encode(b"l3pm" + struct.pack("<iiiiiii", kbps, constant, best_quality, not_used,
+                                                 stereo_auto, kbps, 0)).decode("ascii")
 
 
 @mcp.tool(annotations=ToolAnnotations(destructiveHint=True))
@@ -3582,9 +3717,9 @@ async def render_project(
     sound_threshold_db: float = -60,
 ) -> dict:
     """
-    Render the project's master mix to an audio file. Apart from the path, source and
-    range, the project's own render settings apply: its format (a .wav extension selects
-    WAV), and its normalization, limiter, fades, trim and pad, which the response lists in
+    Render the project's master mix to an audio file. A path ending in .mp3 makes an MP3 and .wav
+    a WAV; for any other ending the project must be set to that format. Apart from the path, source
+    and range, the project's own render settings apply: its normalization, limiter, fades, trim and pad, which the response lists in
     `processing` (empty when none applies).
 
     If the target file already exists, this returns an error unless overwrite=True
@@ -3650,6 +3785,7 @@ async def render_project(
         bool(overwrite),
         bool(skip_postprocessing),
         sound_threshold_db,
+        mp3_render_format(MP3_KBPS),
         timeout=RENDER_TIMEOUT,
     )
     if result.get("ok"):
@@ -3700,32 +3836,33 @@ def _measure_args(track_index, item_index, start_time, end_time):
     ]
 
 
-REVERSE_REVERB_HANDOFF = [[-0.14, 0.0], [0.0, -2.0], [0.12, -6.0], [0.35, -10.0], [0.9, -20.0], [1.3, -45.0],
-                          [1.6, None]]
+REVERSE_REVERB_HANDOFF = [[0.0, 0.0], [0.033, -4.0], [0.083, -9.0], [0.167, -17.0], [0.278, -30.0], [0.361, None]]
 
 
 @mcp.tool(annotations=ToolAnnotations(destructiveHint=False))
-async def add_reverse_reverb(track_index: int, words: List[float], lead_in_s: float = 3.4, phrase_s: float = 2.4,
-                             length_s: float = 5.0, level_db: float = -1.0, center_db: float = -12.0,
-                             room_size: float = 98.0, dampening: float = 0.0, highpass_hz: float = 220.0,
-                             lowpass_from_hz: float = 450.0, lowpass_to_hz: float = 14000.0,
-                             lowpass_curve: float = 1.5, handoff: Optional[List[List[Optional[float]]]] = None,
-                             phrase_fade_s: float = 0.4, center_fall_s: float = 0.1, snap_s: float = 1.0,
-                             threshold_db: float = -40.0, min_silence_s: float = 0.05,
-                             output_folder: Optional[str] = None) -> dict:
+async def add_reverse_reverb(track_index: int, words: List[float], lead_in_s: Optional[float] = None,
+                             phrase_s: float = 0.25, length_s: Optional[float] = None, level_db: float = -2.5,
+                             center_db: float = -6.0, room_size: Optional[float] = None, dampening: float = 5.0,
+                             highpass_hz: float = 100.0, lowpass_from_hz: float = 2500.0,
+                             lowpass_to_hz: float = 16000.0, lowpass_curve: float = 1.0,
+                             handoff: Optional[List[List[Optional[float]]]] = None, phrase_fade_s: float = 0.06,
+                             center_fall_s: float = 0.1, snap_s: float = 1.0, threshold_db: Optional[float] = None,
+                             min_silence_s: float = 0.05, output_folder: Optional[str] = None,
+                             rise_db: float = 22.0, fade_in_s: Optional[float] = None, search_s: float = 0.4,
+                             opening_db: float = -4.0, quiet_db: float = 20.0) -> dict:
     """
-    Add a reverse reverb swell that rises into the first word of each listed vocal line and hands off to the
-    voice. words: about when each line starts singing, in seconds; each snaps to the real word start found in
-    the audio (within snap_s). The swell rises over lead_in_s, opening from lowpass_from_hz to lowpass_to_hz,
-    then falls away after the word along handoff ([seconds after the word, dB], null for silence) while its
-    center drops to center_db, so the tail wraps around the voice. Its level is set level_db under the vocal
-    just after the word. Adds an "RR Source" track (reversed phrases into ReaVerbate, not sent to the master;
-    keep it to rebuild) and a "Reverse Reverb" track with the swells; the reverb is rendered into
-    output_folder (default the project's media folder). Stock REAPER plugins only.
+    Add a reverse reverb swell that builds into the first word of each listed line, ends where the singing
+    starts and fades under it. Works on any part, such as a guitar coming in. words: about when each line
+    starts, in seconds; the exact start is found in the track's finished sound, FX included, within snap_s.
+    Defaults fit the song: a swell lasts one bar, builds rise_db over it and sits level_db from the level of
+    the line's first second. A faint pickup, more than opening_db under the line, is passed over. handoff
+    shapes the fade: [seconds after the word, dB], null for silence. Stock REAPER plugins only. Adds an
+    "RR Source" track (not sent to the master; keep it to rebuild) and a "Reverse Reverb" track.
 
     Returns:
-        words: [{asked, word_start}], track_index, source_track_index, file, level_db, and checks per word:
-        swell_under_voice_db, drop_after_word_db, silent_after.
+        words: [{asked, word_start, made_from}], track_index, source_track_index, files, lead_in_s, length_s,
+        room_size, and checks per word: swell_under_voice_db, rise_db, loudest_s (from the word),
+        drop_after_word_db, silent_after; a note names a swell to listen to again.
     """
     err = _validate_indices(track_index=track_index)
     if err:
@@ -3733,17 +3870,18 @@ async def add_reverse_reverb(track_index: int, words: List[float], lead_in_s: fl
     if not words:
         return {"ok": False, "error": "words must list at least one time in seconds"}
     settings = {
-        "track_index": track_index, "words": list(words), "lead_in_s": lead_in_s, "phrase_s": phrase_s,
-        "length_s": length_s, "level_db": level_db, "center_db": center_db, "room_size": room_size,
-        "dampening": dampening, "highpass_hz": highpass_hz, "lowpass_from_hz": lowpass_from_hz,
-        "lowpass_to_hz": lowpass_to_hz, "lowpass_curve": lowpass_curve,
-        "handoff": handoff if handoff is not None else REVERSE_REVERB_HANDOFF,
+        "track_index": track_index, "words": list(words), "phrase_s": phrase_s, "level_db": level_db,
+        "center_db": center_db, "dampening": dampening, "highpass_hz": highpass_hz,
+        "lowpass_from_hz": lowpass_from_hz, "lowpass_to_hz": lowpass_to_hz, "lowpass_curve": lowpass_curve,
         "phrase_fade_s": phrase_fade_s, "center_fall_s": center_fall_s, "snap_s": snap_s,
-        "threshold_db": threshold_db, "min_silence_s": min_silence_s, "audible_db": MEASURE_AUDIBLE_DB,
+        "min_silence_s": min_silence_s, "rise_db": rise_db, "search_s": search_s, "opening_db": opening_db,
+        "quiet_db": quiet_db, "audible_db": MEASURE_AUDIBLE_DB, "voice_name": "RR Voice",
         "source_name": "RR Source", "track_name": "Reverse Reverb",
+        **_given(lead_in_s=lead_in_s, length_s=length_s, room_size=room_size, threshold_db=threshold_db,
+                 fade_in_s=fade_in_s, handoff=handoff, folder=output_folder or None),
     }
-    if output_folder:
-        settings["folder"] = output_folder
+    if handoff is None:
+        settings["handoff_shape"] = REVERSE_REVERB_HANDOFF
     return await reaper_call("AddReverseReverb", settings, timeout=RENDER_TIMEOUT)
 
 
@@ -4393,7 +4531,7 @@ async def measure_tracks(track_indices: Optional[List[int]] = None, start_time: 
     """
     Measure many tracks (default every track) in one pass: measure_loudness's figures for each,
     and with spectrum also measure_spectrum's. Each track is measured at its output, after its FX
-    and fader; a folder track includes its children.
+    and fader; a folder track includes its children. List -1 for the master.
 
     Returns:
         tracks: [{track_index, name, ...measure_loudness fields}], missing_files.
@@ -4402,7 +4540,7 @@ async def measure_tracks(track_indices: Optional[List[int]] = None, start_time: 
     if err:
         return err
     if track_indices is not None:
-        err = _validate_indices(**{f"track_indices[{i}]": t for i, t in enumerate(track_indices)})
+        err = _validate_indices(**{f"track_indices[{i}]": t for i, t in enumerate(track_indices) if t != -1})
         if err:
             return err
     return await reaper_call("MeasureTracks",
@@ -4457,6 +4595,370 @@ async def summarize_midi_by_bar(track_index: int, item_index: Optional[int] = No
         return err
     return await reaper_call("MidiByBar", track_index,
                              _given(item_index=item_index, start_bar=start_bar, end_bar=end_bar, drum_names=drum_names))
+
+
+# --- OPEN PROJECTS ---
+
+PROJECT_SET_SUFFIX = ".RPL"
+MATCH_LEVELS = {"loudest_passage": "short_term_max_lufs", "whole_song": "integrated_lufs"}
+_mix_cache = {}
+
+
+def _public_project(project: dict) -> dict:
+    return {key: value for key, value in project.items() if key not in ("id", "changes")}
+
+
+async def _open_projects() -> tuple:
+    listed = await reaper_call("ListProjects")
+    if not listed.get("ok"):
+        return [], 0, listed
+    every = listed.get("projects") or []
+    allowed = [p for p in every
+               if not ALLOWED_PATHS or (path_is_approved(p["path"], ALLOWED_PATHS) if p["path"] else ALLOW_UNSAVED)]
+    return allowed, len(every) - len(allowed), None
+
+
+def _find_project(projects: list, wanted) -> tuple:
+    if isinstance(wanted, bool) or not isinstance(wanted, (int, str)):
+        return None, "Give a project's index or name"
+    if isinstance(wanted, int):
+        match = next((p for p in projects if p["index"] == wanted), None)
+        return match, None if match else f"No open project has index {wanted}"
+    text = wanted.strip()
+    if not text:
+        return None, "Give a project's index or name"
+    path = os.path.normcase(os.path.normpath(text))
+    folded = text.casefold()
+    for test in (
+        lambda p: p["path"] and os.path.normcase(os.path.normpath(p["path"])) == path,
+        lambda p: p["name"].casefold() == folded,
+        lambda p: folded in p["name"].casefold(),
+    ):
+        matches = [p for p in projects if test(p)]
+        if len(matches) == 1:
+            return matches[0], None
+        if matches:
+            return None, (f"{text!r} matches {len(matches)} open projects; use an index: "
+                          + ", ".join(f"{p['index']} {p['name'] or '(unsaved)'}" for p in matches))
+    return None, f"No open project matches {text!r}"
+
+
+async def _chosen_projects(projects: Optional[list]) -> tuple:
+    every, _, err = await _open_projects()
+    if err:
+        return [], [], err
+    if projects is None:
+        return every, every, None
+    chosen = []
+    for wanted in projects:
+        match, problem = _find_project(every, wanted)
+        if problem:
+            return [], every, {"ok": False, "error": problem}
+        if match["id"] not in [p["id"] for p in chosen]:
+            chosen.append(match)
+    if not chosen:
+        return [], every, {"ok": False, "error": "projects must list at least one project"}
+    return chosen, every, None
+
+
+@contextlib.contextmanager
+def _working_in(project: dict):
+    token = _project_for_call.set(project["id"])
+    try:
+        yield
+    finally:
+        _project_for_call.reset(token)
+
+
+@mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))
+async def list_open_projects() -> dict:
+    """
+    List every project open in REAPER's tabs. The other tools work on the one in front.
+
+    Returns:
+        projects: [{index, name, path, front, unsaved_changes, length, tempo, track_count}];
+        working_in, the project switch_project holds this session to.
+    """
+    projects, hidden, err = await _open_projects()
+    if err:
+        return err
+    held = next((p["name"] for p in projects if p["id"] == _held_project["id"]), None)
+    result = {"ok": True, "projects": [_public_project(p) for p in projects], "working_in": held}
+    if hidden:
+        result["note"] = f"{hidden} open project(s) are outside the folders in REAPER_MCP_ALLOWED_PATHS and are not listed."
+    return result
+
+
+@mcp.tool(annotations=ToolAnnotations(destructiveHint=False, idempotentHint=True))
+async def switch_project(project: Union[int, str], hold: bool = True) -> dict:
+    """
+    Bring an open project to the front by index or name (part of a name is enough), so the other
+    tools work on it. hold keeps this session to it: if the user brings another tab to the front,
+    calls are refused instead of changing the wrong song. hold=False ends that.
+    """
+    projects, _, err = await _open_projects()
+    if err:
+        return err
+    match, problem = _find_project(projects, project)
+    if problem:
+        return {"ok": False, "error": problem}
+    result = await reaper_call("SwitchProject", match["id"])
+    if not result.get("ok"):
+        return result
+    _held_project["id"] = match["id"] if hold else None
+    return {"ok": True, "project": _public_project(result["project"]), "held": hold}
+
+
+async def _follow_front_project() -> None:
+    if not _held_project["id"]:
+        return
+    listed = await reaper_call("ListProjects")
+    front = next((p for p in listed.get("projects") or [] if p.get("front")), None)
+    if front:
+        _held_project["id"] = front["id"]
+
+
+async def _measure_mixes(chosen: list, every: list) -> tuple:
+    front = next((p for p in every if p.get("front")), None)
+    measured, problem = [], None
+    for project in chosen:
+        cached = _mix_cache.get(project["id"])
+        if cached and cached["changes"] == project["changes"]:
+            measured.append((project, cached["mix"]))
+            continue
+        switched = await reaper_call("SwitchProject", project["id"])
+        if not switched.get("ok"):
+            problem = switched
+            break
+        with _working_in(project):
+            mix = await reaper_call("MeasureMix", -1, -1, MEASURE_AUDIBLE_DB, timeout=RENDER_TIMEOUT)
+        if not mix.get("ok") and mix.get("wrong_project"):
+            problem = mix
+            break
+        after = await reaper_call("ListProjects")
+        changes = next((p["changes"] for p in after.get("projects") or [] if p["id"] == project["id"]), None)
+        if mix.get("ok") and changes is not None:
+            _mix_cache[project["id"]] = {"changes": changes, "mix": mix}
+        measured.append((project, mix))
+    if front:
+        await reaper_call("SwitchProject", front["id"])
+    return measured, problem
+
+
+@mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))
+async def measure_projects(projects: Optional[List[Union[int, str]]] = None, bands: bool = False) -> dict:
+    """
+    Measure the whole master mix of every open project, or the ones listed, the same way, to
+    compare the songs of an album: measure_loudness's figures, centroid, tilt and stereo figures
+    for each. bands adds measure_spectrum's octave bands. Songs that have not changed since they
+    were last measured are not measured again. Long: one render dry run per song.
+
+    Returns:
+        projects: [{index, name, ...}], spread_lu: {loudest_passage, whole_song}.
+    """
+    chosen, every, err = await _chosen_projects(projects)
+    if err:
+        return err
+    measured, problem = await _measure_mixes(chosen, every)
+    songs = []
+    for project, mix in measured:
+        skip = {"ok", "id", "target"} | (set() if bands else {"bands"})
+        songs.append({"index": project["index"], "name": project["name"],
+                      **{key: value for key, value in mix.items() if key not in skip}})
+    result = {"ok": problem is None, "projects": songs}
+    spread = {}
+    for basis, field in MATCH_LEVELS.items():
+        levels = [s[field] for s in songs if s.get(field) is not None and not s.get("silent")]
+        if len(levels) > 1:
+            spread[basis] = round(max(levels) - min(levels), 2)
+    result["spread_lu"] = spread
+    if problem:
+        result["error"] = problem.get("error") or "Measuring stopped before the last project"
+    return result
+
+
+def plan_level_match(songs: list, basis: str, target_lufs: Optional[float], max_true_peak_db: float) -> dict:
+    field = MATCH_LEVELS[basis]
+    usable, skipped = [], []
+    for song in songs:
+        peak = song.get("true_peak_dbtp")
+        if peak is None:
+            peak = song.get("sample_peak_dbfs")
+        if song.get("silent") or song.get(field) is None or peak is None:
+            skipped.append(song["name"])
+        else:
+            usable.append((song, song[field], peak))
+    if not usable:
+        return {"target_lufs": None, "limited_by": None, "projects": [], "skipped": skipped}
+    limited_by = None
+    if target_lufs is None:
+        reach = [(level + max_true_peak_db - peak, song["name"]) for song, level, peak in usable]
+        target_lufs, limited_by = min(reach)
+    plan = []
+    for song, level, peak in usable:
+        wanted = target_lufs - level
+        gain = min(wanted, max_true_peak_db - peak)
+        entry = {"index": song["index"], "name": song["name"], "level_lufs": round(level, 2),
+                 "true_peak_dbtp": round(peak, 2), "gain_db": round(gain, 2),
+                 "new_true_peak_dbtp": round(peak + gain, 2)}
+        if wanted - gain > 0.005:
+            entry["short_of_target_db"] = round(wanted - gain, 2)
+        plan.append(entry)
+    return {"target_lufs": round(target_lufs, 2), "limited_by": limited_by, "projects": plan, "skipped": skipped}
+
+
+@mcp.tool(annotations=ToolAnnotations(destructiveHint=False))
+async def match_projects(target_lufs: Optional[float] = None, basis: str = "loudest_passage",
+                         max_true_peak_db: float = -1.0, projects: Optional[List[Union[int, str]]] = None,
+                         apply: bool = False) -> dict:
+    """
+    Work out the master fader change that brings the open projects to like levels, and with apply
+    make it. basis: loudest_passage (short-term max, so quiet songs stay quiet) or whole_song
+    (integrated). Without target_lufs, the highest level every song reaches with true peaks at or
+    under max_true_peak_db; limited_by names the song that sets it. Preview first.
+
+    Returns:
+        target_lufs, limited_by, projects: [{index, name, level_lufs, true_peak_dbtp, gain_db,
+        new_true_peak_dbtp, short_of_target_db, applied}], skipped (silent songs).
+    """
+    if basis not in MATCH_LEVELS:
+        return {"ok": False, "error": f"basis must be one of {', '.join(MATCH_LEVELS)} (got {basis!r})"}
+    err = _finite_or_error(target_lufs=target_lufs, max_true_peak_db=max_true_peak_db)
+    if err:
+        return err
+    chosen, every, err = await _chosen_projects(projects)
+    if err:
+        return err
+    measured, problem = await _measure_mixes(chosen, every)
+    if problem:
+        return problem
+    failed = [f"{p['name']}: {mix.get('error')}" for p, mix in measured if not mix.get("ok")]
+    if failed:
+        return {"ok": False, "error": "These projects could not be measured: " + "; ".join(failed)}
+    plan = plan_level_match([{**mix, "index": p["index"], "name": p["name"]} for p, mix in measured],
+                            basis, target_lufs, max_true_peak_db)
+    result = {"ok": True, "basis": basis, **plan}
+    if not apply:
+        return result
+    front = next((p for p in every if p.get("front")), None)
+    by_index = {p["index"]: p for p, _ in measured}
+    for entry in plan["projects"]:
+        project = by_index[entry["index"]]
+        entry["applied"] = False
+        if abs(entry["gain_db"]) < 0.005:
+            entry["applied"] = True
+            continue
+        step = await reaper_call("SwitchProject", project["id"])
+        if step.get("ok"):
+            with _working_in(project):
+                step = await reaper_call("GetMediaTrackInfo_Value", -1, "D_VOL")
+                if step.get("ok"):
+                    step = await reaper_call("SetMediaTrackInfo_Value", -1, "D_VOL",
+                                             step["ret"] * db_to_linear(entry["gain_db"]))
+        if not step.get("ok"):
+            result["ok"] = False
+            result["error"] = f"Stopped at {entry['name']}: {step.get('error')}"
+            break
+        entry["applied"] = True
+    if front:
+        await reaper_call("SwitchProject", front["id"])
+    return result
+
+
+@mcp.tool(annotations=ToolAnnotations(destructiveHint=False))
+async def split_instrument_outputs(track_index: int, outputs: Optional[List[dict]] = None,
+                                   bus_name: Optional[str] = None, fx_index: Optional[int] = None,
+                                   measure: bool = True, drop_silent: bool = True,
+                                   start_time: Optional[float] = None, end_time: Optional[float] = None) -> dict:
+    """
+    Put a multi-output instrument's stereo outputs (a drum plugin's kick, snare, toms) on their own
+    tracks inside a new bus folder. The plugin must already send each piece to its own output, which
+    is set in its own mixer. outputs names them: [{channel: 3, name: "Kick"}], channel being the
+    first of the pair; default every pair. measure plays them once (start_time/end_time limits it)
+    to report levels and find silent ones; drop_silent leaves out unnamed outputs with no sound.
+
+    Returns:
+        bus_track_index, outputs: [{track_index, name, channels, integrated_lufs, sample_peak_dbfs,
+        centroid_hz, silent}], silent_outputs_removed. A low centroid is a kick, a high one cymbals.
+    """
+    err = _validate_indices(track_index=track_index, **_given(fx_index=fx_index)) \
+        or _finite_or_error(start_time=start_time, end_time=end_time)
+    if err:
+        return err
+    if (start_time is None) != (end_time is None):
+        return {"ok": False, "error": "Give start_time and end_time together"}
+    for number, output in enumerate(outputs or [], 1):
+        if not isinstance(output, dict) or set(output) != {"channel", "name"} \
+                or not isinstance(output["name"], str) or not output["name"].strip():
+            return {"ok": False, "error": f"Output {number} must be {{channel, name}}"}
+    return await reaper_call("SplitInstrument",
+                             _given(track_index=track_index, outputs=outputs, bus_name=bus_name, fx_index=fx_index,
+                                    measure=measure, drop_silent=drop_silent, start_time=start_time,
+                                    end_time=end_time, audible_db=MEASURE_AUDIBLE_DB),
+                             timeout=RENDER_TIMEOUT if measure else None)
+
+
+@mcp.tool(annotations=ToolAnnotations(destructiveHint=True))
+async def save_project_set(path: str, overwrite: bool = False) -> dict:
+    """
+    Save the list of open projects, such as an album's songs, to one .RPL file that
+    open_project_set opens again. The list holds the projects' paths, not copies of them; save the
+    projects themselves with save_project.
+    """
+    target = Path(path)
+    if not target.is_absolute():
+        return {"ok": False, "error": "path must be a full path"}
+    if target.suffix.lower() != PROJECT_SET_SUFFIX.lower():
+        target = target.with_name(target.name + PROJECT_SET_SUFFIX)
+    projects, _, err = await _open_projects()
+    if err:
+        return err
+    saved = [p["path"] for p in projects if p["path"]]
+    if not saved:
+        return {"ok": False, "error": "No open project has been saved yet"}
+    if target.exists() and not overwrite:
+        return {"ok": False, "error": f"{target} already exists. Pass overwrite=true to replace it."}
+    try:
+        target.write_text("\n".join(saved) + "\n", encoding="utf-8")
+    except OSError as exc:
+        return {"ok": False, "error": f"Could not write {target}: {exc}"}
+    result = {"ok": True, "path": str(target), "projects": saved}
+    if len(saved) < len(projects):
+        result["note"] = f"{len(projects) - len(saved)} open project(s) have never been saved, so they are not in the set."
+    return result
+
+
+@mcp.tool(annotations=ToolAnnotations(destructiveHint=False))
+async def open_project_set(path: str) -> dict:
+    """
+    Open every project in a .RPL list, each in its own tab. Projects already open are left as they are.
+
+    Returns:
+        opened, already_open and failed: project paths.
+    """
+    try:
+        lines = Path(path).read_text(encoding="utf-8-sig", errors="replace").splitlines()
+    except OSError as exc:
+        return {"ok": False, "error": f"Could not read {path}: {exc}"}
+    wanted = [line.strip() for line in lines if line.strip()]
+    if not wanted:
+        return {"ok": False, "error": f"{path} lists no projects"}
+    result = {"ok": True, "opened": [], "already_open": [], "failed": []}
+    for project in wanted:
+        full = str(Path(path).parent / project)
+        if not path_is_approved(full, ALLOWED_PATHS):
+            result["failed"].append({"path": full, "error": "Outside the folders in REAPER_MCP_ALLOWED_PATHS"})
+            continue
+        opened = await reaper_call("OpenProjectTab", full, timeout=max(FILE_TIMEOUT, RENDER_TIMEOUT))
+        if not opened.get("ok"):
+            result["failed"].append({"path": full, "error": opened.get("error")})
+        else:
+            result["already_open" if opened.get("already_open") else "opened"].append(full)
+    await _follow_front_project()
+    if result["failed"]:
+        result["ok"] = False
+        result["error"] = f"{len(result['failed'])} of {len(wanted)} projects could not be opened"
+    return result
 
 
 # --- MARKERS AND REGIONS ---
@@ -4806,7 +5308,7 @@ async def undo() -> dict:
     Returns:
         Object with undo description.
     """
-    return await reaper_call("Undo_DoUndo2", 0)
+    return await reaper_call("Undo_DoUndo2", 0, timeout=max(FILE_TIMEOUT, FX_LOAD_TIMEOUT))
 
 
 @mcp.tool(annotations=ToolAnnotations(destructiveHint=True))
@@ -4817,7 +5319,7 @@ async def redo() -> dict:
     Returns:
         Object with redo description.
     """
-    return await reaper_call("Undo_DoRedo2", 0)
+    return await reaper_call("Undo_DoRedo2", 0, timeout=max(FILE_TIMEOUT, FX_LOAD_TIMEOUT))
 
 
 @mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))
@@ -5318,6 +5820,32 @@ def _eq_norm_to_db(norm: float) -> float:
     return 20.0 * math.log10(amp)
 
 
+def _shown_db(text) -> Optional[float]:
+    """Read the number out of a gain as REAPER shows it ("-6.0", "+3.0 dB", "-inf")."""
+    word = str(text).split()[0].lower() if str(text).split() else ""
+    if word == "-inf":
+        return -150.0
+    try:
+        return float(word)
+    except ValueError:
+        return None
+
+
+async def _eq_band_count(track_index: int, fx_index: int) -> tuple:
+    states = await reaper_call("GetEQBandStates", track_index, fx_index)
+    return (len(states.get("bands") or []), None) if states.get("ok") else (0, states)
+
+
+async def _set_eq_master_gain(track_index: int, fx_index: int, db: float) -> dict:
+    count, failed = await _eq_band_count(track_index, fx_index)
+    if failed:
+        return failed
+    res = await reaper_call("SetFXParam", track_index, fx_index, -1, -1, count * 3, f"{db:g} dB")
+    if not res.get("ok"):
+        return res
+    return {"ok": True, "ret": True, "gain_db": _shown_db(res.get("display")), "display": res.get("display")}
+
+
 _EQ_BANDTYPE_NAMES = {
     -1: "master gain", 0: "hipass", 1: "loshelf", 2: "band", 3: "notch",
     4: "hishelf", 5: "lopass", 6: "bandpass", 7: "parallel bandpass",
@@ -5362,6 +5890,7 @@ async def get_eq_bands(track_index: int, fx_index: int) -> dict:
     count_result = await reaper_call("TrackFX_GetNumParams", track_index, fx_index)
     num_params = count_result.get("ret", 0)
 
+    master_gain_at = 3 * len(by_address)
     bands = []
     for i in range(num_params):
         result = await reaper_call("TrackFX_GetEQParam", track_index, fx_index, i)
@@ -5372,7 +5901,8 @@ async def get_eq_bands(track_index: int, fx_index: int) -> dict:
             band_data = {
                 "band_index": i,
                 "bandtype": bt,
-                "bandtype_name": _EQ_BANDTYPE_NAMES.get(bt, "unknown"),
+                "bandtype_name": "unknown" if bt == -1 and by_address and i != master_gain_at
+                else _EQ_BANDTYPE_NAMES.get(bt, "unknown"),
                 "bandidx": result.get("bandidx", 0),
                 "paramtype": pt,
                 "paramtype_name": _EQ_PARAMTYPE_NAMES.get(pt, "unknown"),
@@ -5389,6 +5919,8 @@ async def get_eq_bands(track_index: int, fx_index: int) -> dict:
         fmt = await reaper_call("TrackFX_GetFormattedParamValue", track_index, fx_index, band["band_index"])
         if fmt.get("ok"):
             band["formatted"] = fmt.get("ret", "")
+            if band["bandtype_name"] == "master gain":
+                band["gain_db"] = _shown_db(band["formatted"])
 
     return {"ok": True, "bands": bands, "param_count": num_params}
 
@@ -5418,6 +5950,8 @@ async def set_eq_band(track_index: int, fx_index: int, bandtype: int, bandidx: i
     if is_normalized:
         return await reaper_call("TrackFX_SetEQParam", track_index, fx_index,
                                  bandtype, bandidx, paramtype, value, True)
+    if bandtype == -1:
+        return await _set_eq_master_gain(track_index, fx_index, value)
     if paramtype == 1:
         norm_value = _db_to_eq_norm(value)
         return await reaper_call("TrackFX_SetEQParam", track_index, fx_index,
@@ -5557,6 +6091,7 @@ async def get_project_summary() -> dict:
             - solo: Boolean solo state
             - fx_count: Number of FX plugins
             - fx_names: List of FX plugin names
+            - chain_bypassed: only when the track's whole FX chain is switched off
             - folder_depth, parent_index: only for a track inside a folder, as in get_track
             - is_folder: only for a track that starts a folder
             - hidden_in: only for a hidden track, as in get_track
@@ -5735,6 +6270,7 @@ UNDO_EXEMPT_TOOLS = frozenset({
     "render_stems", "render_regions", "save_fx_chain", "save_track_template",
     "set_metronome", "set_ripple_editing", "set_render_metadata",
     "run_action", "run_action_by_name",
+    "switch_project", "save_project_set", "open_project_set",
 })
 
 
@@ -5802,9 +6338,12 @@ PATH_ARGUMENTS = {
     "render_regions": "output_folder",
     "get_project_file_fx": "rpp_path",
     "import_fx_from_project": "rpp_path",
+    "save_project_set": "path",
+    "open_project_set": "path",
 }
 ACTION_TOOLS = frozenset({"run_action", "run_action_by_name"})
-PROJECT_CHECK_EXEMPT = frozenset({"open_project", "create_project"})
+PROJECT_CHECK_EXEMPT = frozenset({"open_project", "create_project", "list_open_projects", "switch_project",
+                                  "measure_projects", "match_projects", "save_project_set", "open_project_set"})
 _access_checked = contextvars.ContextVar("access_checked", default=False)
 
 
@@ -5915,7 +6454,8 @@ def remove_disabled_tools(names: list, server=None) -> tuple:
 TOOL_GROUPS = {
     "core": (
         "get_project_summary", "get_project_name", "get_project_path", "get_project_length", "save_project",
-        "open_project", "create_project", "undo", "redo", "get_undo_state", "run_action", "run_action_by_name",
+        "open_project", "create_project", "list_open_projects", "switch_project", "save_project_set",
+        "open_project_set", "undo", "redo", "get_undo_state", "run_action", "run_action_by_name",
         "play", "stop", "pause", "record", "get_play_state", "get_play_position", "get_cursor_position",
         "set_cursor_position", "get_play_rate", "set_play_rate", "toggle_repeat", "get_repeat_state",
         "zoom_to_selection", "zoom_to_project", "get_track_count", "get_track", "get_all_tracks", "get_master_track",
@@ -5931,14 +6471,14 @@ TOOL_GROUPS = {
     "mixing": (
         "track_fx_get_count", "track_fx_get_list", "track_fx_add_by_name", "track_fx_move", "track_fx_copy_to_track",
         "get_project_file_fx", "import_fx_from_project", "track_fx_delete", "track_fx_get_name",
-        "track_fx_get_enabled", "track_fx_set_enabled", "track_fx_set_oversampling", "track_fx_get_num_params",
+        "track_fx_get_enabled", "track_fx_set_enabled", "track_fx_set_offline", "track_fx_set_oversampling", "track_fx_get_num_params",
         "track_fx_get_param_name", "track_fx_get_param", "track_fx_set_param", "take_fx_get_count",
         "take_fx_get_list", "take_fx_add_by_name", "take_fx_delete", "take_fx_get_name", "take_fx_get_enabled",
         "take_fx_set_enabled", "take_fx_get_num_params", "take_fx_get_param_name", "take_fx_get_param",
         "take_fx_set_param", "create_send", "delete_send", "set_send_volume", "get_track_num_sends",
         "set_send_dest_channels", "set_send_source_channels", "setup_sidechain_send", "configure_reacomp_sidechain",
         "setup_sidechain_compression", "add_mastering_chain", "add_parallel_compression", "add_reverse_reverb",
-        "create_bus", "add_eq",
+        "create_bus", "split_instrument_outputs", "add_eq",
         "add_compressor", "add_limiter", "get_fx_presets", "get_fx_preset", "set_fx_preset", "save_fx_preset",
         "get_eq_bands", "set_eq_band", "get_eq_band_enabled", "set_eq_band_enabled", "set_eq_band_type", "find_eq",
         "get_track_fx_chunk", "get_track_sends", "set_send", "get_fx_params", "set_fx_param", "list_installed_fx",
@@ -5978,7 +6518,8 @@ TOOL_GROUPS = {
     ),
     "delivery": (
         "render_project", "render_region", "render_stems", "render_regions", "get_render_metadata",
-        "set_render_metadata", "measure_loudness", "measure_spectrum", "measure_tracks",
+        "set_render_metadata", "measure_loudness", "measure_spectrum", "measure_tracks", "measure_projects",
+        "match_projects",
     ),
 }
 
@@ -6059,10 +6600,14 @@ Environment:
   REAPER_RENDER_TIMEOUT   Seconds to wait for a render or a measurement to finish,
                           for each file with stems through the master and region
                           files (default 600).
-  REAPER_FX_LOAD_TIMEOUT  Seconds to wait for a plugin to load when one is added or
-                          copied, when an FX chain or track template is loaded,
-                          and for each FX import_fx_from_project loads
-                          (default 60).
+  REAPER_BUSY_TIMEOUT     Extra seconds to wait when REAPER is running but held up,
+                          for example while it saves a large project (default 90).
+  REAPER_MP3_KBPS         Bit rate of an MP3 made with render_project or
+                          render_region, in kbps (default 320).
+  REAPER_FX_LOAD_TIMEOUT  Seconds to wait for a plugin to load or unload when one is
+                          added, copied or removed, when an undo brings one back,
+                          when an FX chain or track template is loaded, and for
+                          each FX import_fx_from_project loads (default 60).
   REAPER_MEASURE_AUDIBLE_DB
                           Level in dBFS above which measure_loudness and
                           measure_spectrum count a track as playing (default -60).
