@@ -293,8 +293,10 @@ def test_a_set_lists_the_saved_projects_and_opens_again(monkeypatch, tmp_path):
     monkeypatch.setattr(srv, "reaper_call", tabs)
     res = run(srv.save_project_set(str(tmp_path / "Album")))
     assert res["ok"] and res["path"].endswith("Album.RPL") and len(res["projects"]) == 2 and "never been saved" in res["note"]
-    again = run(srv.save_project_set(str(tmp_path / "Album.rpl")))
+    again = run(srv.save_project_set(str(tmp_path / "Album")))
     assert not again["ok"] and "overwrite" in again["error"]
+    lower = run(srv.save_project_set(str(tmp_path / "Lower.rpl")))
+    assert lower["ok"] and os.path.basename(lower["path"]) == "Lower.rpl"
     opened = run(srv.open_project_set(res["path"]))
     assert opened["ok"] and [os.path.basename(p) for p in opened["opened"]] == ["Intro.rpp"]
     assert [os.path.basename(p) for p in opened["already_open"]] == ["Storm.rpp"]
